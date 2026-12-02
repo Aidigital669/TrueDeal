@@ -24,7 +24,7 @@ import {
   importScrapedCompanyProfileAction 
 } from "@/lib/portfolio-actions";
 import { getCurrentUserSession, setActiveSellerSessionAction } from "@/lib/auth-actions";
-import { cleanSellerSlug } from "@/lib/mongodb";
+import { cleanSellerSlug } from "@/lib/slug";
 
 function ConnectWebsiteContent() {
   const router = useRouter();
