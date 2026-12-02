@@ -52,3 +52,5 @@ test_*.mjs
 wipe_atlas.cjs
 console.error*
 /true-deal/
+.prisma-composer/
+.alchemy/
