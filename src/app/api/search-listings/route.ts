@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import clientPromise, { getDb, getAllSellerProductCollectionNames } from "@/lib/mongodb";
+import { db } from "@/prisma/db";
+import { and, or } from "@prisma/orm-postgres/orm-client";
 import { parseSearchIntentWithGemini, generateGeminiSearchResponse, generateGeminiConversationalAnswer } from "@/lib/gemini";
 import { recordSearchQuery } from "@/lib/telemetry";
 import { getCategoryFallbackImage } from "@/lib/image-extractor";
@@ -281,83 +282,70 @@ export async function POST(req: Request) {
     const combinedTokens = Array.from(new Set([...fallbackTokens, ...cleanAiKeywords])).filter(t => t.length >= 2);
     const finalTokens = combinedTokens.length > 0 ? combinedTokens : [lowerQuery];
 
-    // 2. Query MongoDB strictly from the database
+    // 2. Query Prisma Postgres strictly from the database
     let dbProducts: any[] = [];
     let matchedCompanyProfile: any = null;
-    let mongoConnected = false;
+    let dbConnected = false;
 
     try {
-      const client = await clientPromise;
-      if (client) {
-        const db = client.db();
-        mongoConnected = true;
+      let candidateDocs: any[] = [];
 
-        // 2a. Query products across all seller collections in Truedeal DB
-        const escapedTokens = finalTokens.map(escapeRegex);
-        const sellerProductCollections = await getAllSellerProductCollectionNames();
-        let candidateDocs: any[] = [];
+      if (isExplicitCatalogBrowse) {
+        candidateDocs = await db.orm.public.Product.where({ isActive: true })
+          .orderBy((p) => p.updatedAt.desc())
+          .limit(20)
+          .all();
+        dbConnected = true;
+        dbProducts = candidateDocs.slice(0, 20);
+      } else {
+        if (searchTokens.length === 0 && cleanAiKeywords.length === 0) {
+          const conversationalAnswer = await generateGeminiConversationalAnswer(query, conversationHistory);
+          return NextResponse.json({
+            success: true,
+            query,
+            text: conversationalAnswer,
+            appliedFilters: ["💬 TrueDeal Assistant"],
+            suggestedFollowUps: [
+              "🏢 Commercial Properties in Pune",
+              "🍲 Ayurmor Moringa & Herbal Mixes",
+              "💻 Tech & Laptops",
+            ],
+            listings: [],
+            companyProfile: null,
+          });
+        }
 
-        if (isExplicitCatalogBrowse) {
-          for (const colName of sellerProductCollections) {
-            try {
-              const docs = await db.collection(colName)
-                .find({ isActive: true })
-                .sort({ updatedAt: -1 })
-                .limit(10)
-                .toArray();
-              candidateDocs.push(...docs);
-            } catch {}
-          }
-          dbProducts = candidateDocs.slice(0, 20);
-        } else {
-          // If no search tokens exist and query is not explicit browse, don't dump random catalog
-          if (searchTokens.length === 0 && cleanAiKeywords.length === 0) {
-            const conversationalAnswer = await generateGeminiConversationalAnswer(query, conversationHistory);
-            return NextResponse.json({
-              success: true,
-              query,
-              text: conversationalAnswer,
-              appliedFilters: ["💬 TrueDeal Assistant"],
-              suggestedFollowUps: [
-                "🏢 Commercial Properties in Pune",
-                "🍲 Ayurmor Moringa & Herbal Mixes",
-                "💻 Tech & Laptops"
-              ],
-              listings: [],
-              companyProfile: null
-            });
-          }
+        // Fetch active products and match keyword tokens across all text + jsonb fields (specs, aiKeywords)
+        const activeRows = await db.orm.public.Product.where({ isActive: true })
+          .orderBy((p) => p.updatedAt.desc())
+          .limit(500)
+          .all();
+        dbConnected = true;
 
-          // Strictly match keyword tokens against actual product content fields
-          const orConditions: any[] = escapedTokens.map(token => ({
-            $or: [
-              { title: { $regex: token, $options: "i" } },
-              { name: { $regex: token, $options: "i" } },
-              { modelName: { $regex: token, $options: "i" } },
-              { description: { $regex: token, $options: "i" } },
-              { shortDesc: { $regex: token, $options: "i" } },
-              { brand: { $regex: token, $options: "i" } },
-              { sellerSlug: { $regex: token, $options: "i" } },
-              { portfolioSlug: { $regex: token, $options: "i" } },
-              { aiKeywords: { $regex: token, $options: "i" } },
-              { category: { $regex: token, $options: "i" } },
-              { type: { $regex: token, $options: "i" } },
-              { "specs.value": { $regex: token, $options: "i" } },
-              { "specs.key": { $regex: token, $options: "i" } }
-            ]
-          }));
-
-          const regexFilter = orConditions.length > 0 ? { isActive: true, $or: orConditions } : { isActive: true };
-
-          for (const colName of sellerProductCollections) {
-            try {
-              const docs = await db.collection(colName)
-                .find(regexFilter)
-                .limit(30)
-                .toArray();
-              candidateDocs.push(...docs);
-            } catch {}
-          }
+        candidateDocs = activeRows.filter((p) => {
+          const specsStr = Array.isArray(p.specs)
+            ? p.specs.map((s: any) => `${s?.key || ""} ${s?.value || ""}`).join(" ")
+            : "";
+          const kwStr = Array.isArray(p.aiKeywords) ? p.aiKeywords.join(" ") : "";
+          const haystack = [
+            p.title,
+            p.name,
+            p.modelName,
+            p.description,
+            p.shortDesc,
+            p.brand,
+            p.sellerSlug,
+            p.portfolioSlug,
+            p.category,
+            p.type,
+            kwStr,
+            specsStr,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return finalTokens.some((token) => haystack.includes(token));
+        });
 
           // Category Intent Detection & Hard Isolation
           const isRealEstateQuery = /(commercial|office|retail|property|properties|real estate|showroom|eon|wtc|kharadi|baner|workstation|bare-shell|plug-and-play)/i.test(lowerQuery);
@@ -472,12 +460,12 @@ export async function POST(req: Request) {
         }
 
         if (targetCompanySlug) {
-          const foundPortfolio = await db.collection("portfolios").findOne({
-            $or: [{ slug: targetCompanySlug }, { slug: { $regex: escapeRegex(targetCompanySlug), $options: "i" } }]
-          });
+          const foundPortfolio = await db.orm.public.Portfolio.where((p) =>
+            p.slug.ilike(`%${targetCompanySlug}%`)
+          ).first();
 
           if (foundPortfolio) {
-            const pDoc = JSON.parse(JSON.stringify(foundPortfolio));
+            const pDoc: any = JSON.parse(JSON.stringify(foundPortfolio));
             matchedCompanyProfile = {
               name: pDoc.companyName || pDoc.storeName || "Verified Business",
               ownerName: pDoc.ownerName || pDoc.contactPerson || undefined,
@@ -497,25 +485,26 @@ export async function POST(req: Request) {
               rating: pDoc.rating || 5.0,
               totalReviews: pDoc.totalReviews || 0,
               logo: pDoc.logo || "",
-              services: Array.isArray(pDoc.specialities) 
-                ? pDoc.specialities.map((s: any) => typeof s === "object" ? s.title || s.name : String(s))
-                : (Array.isArray(pDoc.categories) ? pDoc.categories : [])
+              services: Array.isArray(pDoc.specialities)
+                ? pDoc.specialities.map((s: any) => (typeof s === "object" ? s.title || s.name : String(s)))
+                : Array.isArray(pDoc.categories)
+                ? pDoc.categories
+                : [],
             };
           }
         }
-      }
-    } catch (mongoErr: any) {
-      console.error("MongoDB Query Error in search-listings:", mongoErr.message);
+    } catch (dbErr: any) {
+      console.error("Prisma Postgres Query Error in search-listings:", dbErr.message);
     }
 
-    if (!mongoConnected) {
+    if (!dbConnected) {
       return NextResponse.json({
         success: true,
         query,
-        text: `Unable to connect to MongoDB database (check Atlas Network Access IP whitelist). Please verify your MongoDB connection to fetch live database listings.`,
+        text: `Unable to connect to Prisma Postgres database. Please verify your database connection to fetch live database listings.`,
         appliedFilters: ["⚠️ Database Offline"],
         suggestedFollowUps: [],
-        listings: []
+        listings: [],
       });
     }
 
@@ -550,7 +539,7 @@ export async function POST(req: Request) {
             ? `₹${priceVal.toLocaleString("en-IN")}`
             : "Contact for Pricing";
 
-      const uniqueId = p._id ? p._id.toString() : `db-item-${pIdx}`;
+      const uniqueId = p.id ? String(p.id) : p._id ? p._id.toString() : `db-item-${pIdx}`;
 
       return {
         id: uniqueId,

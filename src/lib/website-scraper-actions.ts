@@ -1,8 +1,6 @@
 "use server";
 
 import * as cheerio from "cheerio";
-import clientPromise from "./mongodb";
-import { ObjectId } from "mongodb";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserSession } from "./auth-actions";
 import { 

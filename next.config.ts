@@ -1,13 +1,15 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   serverExternalPackages: [
     "@crawlee/cheerio",
     "@crawlee/core",
     "crawlee",
     "@napi-rs/canvas",
     "pdf-parse",
-    "pdfjs-dist"
+    "pdfjs-dist",
+    "pg"
   ],
   images: {
     remotePatterns: [

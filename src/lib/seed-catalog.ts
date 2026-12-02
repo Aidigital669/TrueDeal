@@ -1,5 +1,3 @@
-import clientPromise, { getSellerProductsCollection } from "./mongodb";
-
 export const SEED_PRODUCTS: any[] = [];
 
 export const SEED_PORTFOLIOS: any[] = [];

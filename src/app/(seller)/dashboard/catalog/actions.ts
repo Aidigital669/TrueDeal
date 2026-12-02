@@ -1,7 +1,8 @@
 "use server";
 
-import clientPromise, { getDb, getSellerProductsCollection, getSellerProductCollectionName, cleanSellerSlug } from "@/lib/mongodb";
-import { ObjectId } from "mongodb";
+import { db } from "@/prisma/db";
+import { and, or } from "@prisma/orm-postgres/orm-client";
+import { cleanSellerSlug } from "@/lib/slug-utils";
 import { revalidatePath } from "next/cache";
 import fs from "fs";
 import path from "path";
@@ -27,34 +28,19 @@ export async function getLocalImportedProducts(sellerKey?: string) {
   return Array.from(LOCAL_IMPORTED_PRODUCTS_MAP.values()).flat();
 }
 
-function safeObjectId(id: any): ObjectId | null {
-  if (!id) return null;
-  if (id instanceof ObjectId) return id;
-  const str = String(id);
-  if (ObjectId.isValid(str) && (str.length === 24 || str.length === 12)) {
-    try {
-      return new ObjectId(str);
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 /**
- * Seed default products for a specific seller if their dedicated collection is empty.
+ * Seed default products for a specific seller if their catalog is empty.
  */
 export async function seedDefaultProducts() {
   try {
     const session = await getCurrentUserSession();
-    const slug = session?.slug || "anvreeality";
-    const col = await getSellerProductsCollection(slug);
-
-    const productCount = await col.countDocuments();
-    if (productCount > 0) {
+    const slug = cleanSellerSlug(session?.slug || "anvreeality");
+    const counts = await db.orm.public.Product.where({ sellerSlug: slug }).aggregate((a) => ({
+      c: a.count(),
+    }));
+    if (counts.c > 0) {
       return { success: true, seeded: false };
     }
-
     return { success: true, seeded: false };
   } catch (error: any) {
     console.error("Error seeding default products:", error);
@@ -63,21 +49,20 @@ export async function seedDefaultProducts() {
 }
 
 /**
- * Delete all products for the CURRENT LOGGED-IN SELLER only from their isolated collection & memory.
+ * Delete all products for the CURRENT LOGGED-IN SELLER only from Postgres & memory.
  */
 export async function clearAllProductsAction() {
   try {
     const session = await getCurrentUserSession();
-    const slug = session?.slug || "anvreeality";
-    const key = slug || session?.userId || "global";
+    const slug = cleanSellerSlug(session?.slug || "anvreeality");
+    const key = session?.slug || session?.userId || "global";
     LOCAL_IMPORTED_PRODUCTS_MAP.delete(key);
 
     try {
-      const col = await getSellerProductsCollection(slug);
-      await col.deleteMany({});
-      console.log(`Cleared all products in collection "${col.collectionName}" for seller "${slug}".`);
+      await db.orm.public.Product.where({ sellerSlug: slug }).deleteAll();
+      console.log(`Cleared all products for seller "${slug}" in Prisma Postgres.`);
     } catch (err: any) {
-      console.warn("Notice clearing collection:", err.message);
+      console.warn("Notice clearing products:", err.message);
     }
 
     revalidatePath("/dashboard/catalog");
@@ -113,75 +98,51 @@ export async function getProducts(options: {
     const isAnv = session?.slug === "anv-reealty" || session?.email === "contact@anvreealty.com" || session?.storeName?.includes("ANV");
     const isAyurmor = session?.slug === "ayurmor-more" || session?.email?.includes("ayurmor") || session?.storeName?.includes("Ayurmor");
 
-    const sellerSlug = session?.slug || (isAnv ? "anvreeality" : isAyurmor ? "ayurmor-more" : "anvreeality");
-    const sellerKey = sellerSlug;
+    const sellerSlug = cleanSellerSlug(
+      session?.slug || (isAnv ? "anvreeality" : isAyurmor ? "ayurmor-more" : "anvreeality")
+    );
+    const sellerKey = session?.slug || sellerSlug;
 
     try {
-      const col = await getSellerProductsCollection(sellerSlug);
-      const andClauses: any[] = [];
+      let query = db.orm.public.Product.where({ sellerSlug });
 
-      // 1. Inventory / Status filter
       if (filter === "Active") {
-        andClauses.push({ isActive: true, inventory: { $gt: 0 } });
+        query = query.where((p) => and(p.isActive.eq(true), p.inventory.gt(0)));
       } else if (filter === "Draft") {
-        andClauses.push({ isActive: false });
+        query = query.where({ isActive: false });
       } else if (filter === "Out of Stock") {
-        andClauses.push({ isActive: true, inventory: { $lte: 0 } });
+        query = query.where((p) => and(p.isActive.eq(true), p.inventory.lte(0)));
       }
 
-      // 2. Search filter
       if (search) {
-        const searchRegex = { $regex: search, $options: "i" };
-        andClauses.push({
-          $or: [
-            { title: searchRegex },
-            { name: searchRegex },
-            { brand: searchRegex },
-            { modelName: searchRegex },
-            { shortDesc: searchRegex }
-          ]
-        });
+        const pattern = `%${search}%`;
+        query = query.where((p) =>
+          or(
+            p.title.ilike(pattern),
+            p.name.ilike(pattern),
+            p.brand.ilike(pattern),
+            p.modelName.ilike(pattern),
+            p.shortDesc.ilike(pattern)
+          )
+        );
       }
 
-      const whereClause = andClauses.length > 0 ? { $and: andClauses } : {};
-
-      const pipeline: any[] = [
-        { $match: whereClause },
-        { $sort: { updatedAt: -1 } },
-        { $skip: skip },
-        { $limit: limit },
-        {
-          $lookup: {
-            from: "categories",
-            localField: "categoryId",
-            foreignField: "_id",
-            as: "categoryDoc"
-          }
-        },
-        {
-          $unwind: {
-            path: "$categoryDoc",
-            preserveNullAndEmptyArrays: true
-          }
-        }
-      ];
-
-      [dbProducts, totalCount] = await Promise.all([
-        col.aggregate(pipeline).toArray(),
-        col.countDocuments(whereClause)
+      const [rows, agg] = await Promise.all([
+        query.orderBy((p) => p.updatedAt.desc()).offset(skip).limit(limit).all(),
+        query.aggregate((a) => ({ c: a.count() })),
       ]);
+      dbProducts = rows;
+      totalCount = agg.c;
     } catch (dbErr) {
       console.warn("DB read notice (falling back to memory registry):", dbErr);
     }
 
-    // De-duplicate products strictly by ID and normalized Title
     const productMap = new Map<string, any>();
     const seenTitles = new Set<string>();
 
-    // 1. Prioritize MongoDB database records from dedicated collection
-    dbProducts.forEach(p => {
+    dbProducts.forEach((p) => {
       const titleKey = (p.title || p.name || "").trim().toLowerCase();
-      const pId = p._id ? p._id.toString() : p.id;
+      const pId = p.id || p._id?.toString();
       if (titleKey) seenTitles.add(titleKey);
       if (pId && !productMap.has(pId)) {
         productMap.set(pId, p);
@@ -309,23 +270,26 @@ export async function getProductById(id: string) {
       };
     }
 
-    const col = await getSellerProductsCollection(slug);
-    const db = await getDb();
-
-    const objId = safeObjectId(id);
-    const product = objId ? await col.findOne({ _id: objId }) : await col.findOne({ id });
+    const product = await db.orm.public.Product.where((p) =>
+      and(p.sellerSlug.eq(cleanSellerSlug(slug)), or(p.id.eq(id), p.externalId.eq(id)))
+    ).first();
     if (!product) {
       return { success: false, error: "Product not found" };
     }
 
-    const category = product.categoryId ? await db.collection("categories").findOne({ _id: product.categoryId }) : null;
-    const categoryName = category ? category.name : (product.category || "General Merchandise");
-    const primaryImage = product.images?.find((img: any) => img.isPrimary)?.url || product.images?.[0]?.url || "";
+    const categoryName = product.category || "General Merchandise";
+    const imgs = Array.isArray(product.images) ? (product.images as any[]) : [];
+    const primaryImage =
+      imgs.find((img: any) => img.isPrimary)?.url ||
+      imgs[0]?.url ||
+      product.primaryImage ||
+      product.image ||
+      "";
 
     return {
       success: true,
       product: {
-        id: product._id.toString(),
+        id: product.id,
         type: "Product",
         name: product.title,
         brand: product.brand || "",
@@ -337,15 +301,15 @@ export async function getProductById(id: string) {
         originalPrice: product.originalPrice ? product.originalPrice.toString() : "",
         discount: product.discount ? product.discount.toString() : "",
         stock: product.inventory.toString(),
-        trackInventory: product.trackInventory,
-        specs: product.specs || [],
+        trackInventory: true,
+        specs: (product.specs as any[]) || [],
         deliveryAvailable: product.deliveryAvailable,
         pickupAvailable: product.pickupAvailable,
         deliveryTime: product.deliveryTime || "",
-        aiKeywords: product.aiKeywords || [],
+        aiKeywords: (product.aiKeywords as string[]) || [],
         image: primaryImage,
-        status: product.isActive ? "Active" : "Draft"
-      }
+        status: product.isActive ? "Active" : "Draft",
+      },
     };
   } catch (error: any) {
     return { success: false, error: error.message };
@@ -413,16 +377,39 @@ export async function saveProduct(data: any, id?: string) {
     LOCAL_IMPORTED_PRODUCTS_MAP.set(sellerKey, currentList);
 
     try {
-      const col = await getSellerProductsCollection(sellerSlug);
-      const objId = safeObjectId(id);
-
-      if (objId) {
-        await col.updateOne({ _id: objId }, { $set: productObj }, { upsert: true });
+      const normalizedSeller = cleanSellerSlug(sellerSlug);
+      const { id: extId, trackInventory: _ti, ...dbFields } = productObj;
+      if (id) {
+        const existing = await db.orm.public.Product.where((p) =>
+          or(p.id.eq(id), p.externalId.eq(id))
+        ).first();
+        if (existing) {
+          await db.orm.public.Product.where({ id: existing.id }).update({
+            ...dbFields,
+            sellerSlug: normalizedSeller,
+            primaryImage: imageUrl,
+            image: imageUrl,
+          });
+        } else {
+          await db.orm.public.Product.create({
+            ...dbFields,
+            externalId: extId,
+            sellerSlug: normalizedSeller,
+            primaryImage: imageUrl,
+            image: imageUrl,
+          });
+        }
       } else {
-        await col.insertOne({ ...productObj, createdAt: new Date() });
+        await db.orm.public.Product.create({
+          ...dbFields,
+          externalId: extId,
+          sellerSlug: normalizedSeller,
+          primaryImage: imageUrl,
+          image: imageUrl,
+        });
       }
     } catch (err: any) {
-      console.error("Save product MongoDB notice:", err.message);
+      console.error("Save product Prisma Postgres notice:", err.message);
     }
 
     revalidatePath("/dashboard/catalog");
@@ -457,22 +444,14 @@ export async function deleteProduct(id: string) {
     }
     LOCAL_IMPORTED_PRODUCTS_MAP.set(sellerKey, currentList);
 
-    // 2. Remove from dedicated MongoDB collection
+    // 2. Remove from Prisma Postgres
     try {
-      const col = await getSellerProductsCollection(sellerSlug);
-      const objId = safeObjectId(id);
-      const deleteFilter: any = {
-        $or: [
-          { id: id },
-          { _id: id }
-        ]
-      };
-      if (objId) {
-        deleteFilter.$or.push({ _id: objId });
-      }
-      await col.deleteMany(deleteFilter);
+      const normalizedSeller = cleanSellerSlug(sellerSlug);
+      await db.orm.public.Product.where((p) =>
+        and(p.sellerSlug.eq(normalizedSeller), or(p.id.eq(id), p.externalId.eq(id)))
+      ).deleteAll();
     } catch (err: any) {
-      console.error("Delete product MongoDB notice:", err.message);
+      console.error("Delete product Prisma Postgres notice:", err.message);
     }
 
     revalidatePath("/dashboard/catalog");
@@ -659,21 +638,30 @@ export async function importScrapedProductAction(
     currentList.unshift(doc);
     LOCAL_IMPORTED_PRODUCTS_MAP.set(sellerKey, currentList);
 
-    // 2. Persist to dedicated collection in MongoDB
+    // 2. Persist to Prisma Postgres
     try {
-      const col = await getSellerProductsCollection(sellerSlug);
-      const { createdAt, ...docWithoutCreatedAt } = doc;
-      await col.updateOne(
-        { title: doc.title },
-        { 
-          $set: { ...docWithoutCreatedAt, updatedAt: new Date() },
-          $setOnInsert: { _id: new ObjectId(), createdAt: new Date() }
-        },
-        { upsert: true }
-      );
-      console.log(`Successfully upserted product "${activeProductData.title}" in collection "${col.collectionName}"!`);
+      const { createdAt: _c, id: extId, ...docFields } = doc;
+      const existing = await db.orm.public.Product.where({
+        title: doc.title,
+        sellerSlug,
+      }).first();
+      if (existing) {
+        await db.orm.public.Product.where({ id: existing.id }).update({
+          ...docFields,
+          externalId: extId,
+          updatedAt: new Date(),
+        });
+      } else {
+        await db.orm.public.Product.create({
+          ...docFields,
+          externalId: extId,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }
+      console.log(`Successfully upserted product "${activeProductData.title}" in Prisma Postgres!`);
     } catch (dbErr: any) {
-      console.error("MongoDB Atlas persist notice:", dbErr.message);
+      console.error("Prisma Postgres persist notice:", dbErr.message);
     }
 
     revalidatePath("/dashboard/catalog");
@@ -859,29 +847,32 @@ export async function importBatchScrapedProductsAction(
     }
     LOCAL_IMPORTED_PRODUCTS_MAP.set(sellerKey, existingFiltered);
 
-    // 2. Persist to dedicated collection in MongoDB
+    // 2. Persist batch to Prisma Postgres
     try {
-      const col = await getSellerProductsCollection(sellerSlug);
-      const bulkOps = docsToInsert.map(doc => {
-        const { createdAt, ...docWithoutCreatedAt } = doc;
-        return {
-          updateOne: {
-            filter: { title: doc.title },
-            update: {
-              $set: { ...docWithoutCreatedAt, updatedAt: new Date() },
-              $setOnInsert: { _id: new ObjectId(), createdAt: new Date() }
-            },
-            upsert: true
-          }
-        };
-      });
-
-      if (bulkOps.length > 0) {
-        await col.bulkWrite(bulkOps, { ordered: false });
-        console.log(`Successfully batch upserted ${bulkOps.length} products in collection "${col.collectionName}"!`);
+      for (const doc of docsToInsert) {
+        const { createdAt: _c, id: extId, ...docFields } = doc;
+        const existing = await db.orm.public.Product.where({
+          title: doc.title,
+          sellerSlug,
+        }).first();
+        if (existing) {
+          await db.orm.public.Product.where({ id: existing.id }).update({
+            ...docFields,
+            externalId: extId,
+            updatedAt: new Date(),
+          });
+        } else {
+          await db.orm.public.Product.create({
+            ...docFields,
+            externalId: extId,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          });
+        }
       }
+      console.log(`Successfully batch upserted ${docsToInsert.length} products in Prisma Postgres!`);
     } catch (dbErr: any) {
-      console.error("MongoDB Atlas batch persist notice:", dbErr.message);
+      console.error("Prisma Postgres batch persist notice:", dbErr.message);
     }
 
     revalidatePath("/dashboard/catalog");

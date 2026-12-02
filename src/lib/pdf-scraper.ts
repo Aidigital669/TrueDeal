@@ -10,7 +10,8 @@ import fs from "fs";
 import path from "path";
 import { PDFParse } from "pdf-parse";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
-import { getSellerProductsCollection, cleanSellerSlug, getDb } from "./mongodb";
+import { db } from "@/prisma/db";
+import { cleanSellerSlug } from "./slug-utils";
 import { getCategoryFallbackImage } from "./image-extractor";
 
 function getGeminiApiKey(): string {
@@ -1176,60 +1177,56 @@ Return strictly valid JSON:
     const categoriesSet = new Set<string>();
     products.forEach(p => { if (p.category) categoriesSet.add(p.category); });
 
-    // 8. Optional Auto-Import to MongoDB Catalog
+    // 8. Optional Auto-Import to Prisma Postgres Catalog
     let totalImported = 0;
     if (options.autoImport && products.length > 0) {
-      log(`Auto-importing ${products.length} products to isolated database (products_${sellerSlug})...`);
+      log(`Auto-importing ${products.length} products to Prisma Postgres (sellerSlug: ${sellerSlug})...`);
       try {
-        const col = await getSellerProductsCollection(sellerSlug);
-        const globalCol = (await getDb()).collection("products");
-
         for (const product of products) {
+          const now = new Date();
           const doc = {
             title: product.title,
-            brand: product.brand,
-            category: product.category,
-            price: product.price,
-            originalPrice: product.originalPrice,
-            discount: product.discount,
-            description: product.description,
-            sku: product.sku,
-            specs: product.specs,
-            aiKeywords: product.aiKeywords,
-            image: product.primaryImage,
-            primaryImage: product.primaryImage,
-            dataUrl: product.dataUrl,
+            brand: product.brand ?? null,
+            category: product.category ?? null,
+            price: Number(product.price) || 0,
+            originalPrice: product.originalPrice ? Number(product.originalPrice) : null,
+            discount: product.discount ?? null,
+            description: product.description ?? null,
+            sku: product.sku ?? null,
+            specs: product.specs ?? [],
+            aiKeywords: product.aiKeywords ?? [],
+            image: product.primaryImage ?? null,
+            primaryImage: product.primaryImage ?? null,
+            dataUrl: product.dataUrl ?? null,
             images: Array.isArray(product.images)
-              ? product.images.map((img: any, i: number) => typeof img === "string" ? { url: img, isPrimary: i === 0 } : img)
+              ? product.images.map((img: any, i: number) =>
+                  typeof img === "string" ? { url: img, isPrimary: i === 0 } : img
+                )
               : [{ url: product.primaryImage, isPrimary: true }],
-            inventory: product.inventory,
-            inStock: product.inStock,
+            inventory: product.inventory ?? 25,
+            inStock: product.inStock !== false,
             sellerSlug,
             sourceType: "pdf_scraper",
             sourceDocument: filename,
-            createdAt: new Date(),
-            updatedAt: new Date()
+            updatedAt: now,
           };
 
-          // Upsert by title and sellerSlug to prevent duplicates
-          await col.updateOne(
-            { title: product.title, sellerSlug },
-            { $set: doc },
-            { upsert: true }
-          );
+          const existing = await db.orm.public.Product.where({
+            title: product.title,
+            sellerSlug,
+          }).first();
 
-          // Also update global search index collection
-          await globalCol.updateOne(
-            { title: product.title, sellerSlug },
-            { $set: doc },
-            { upsert: true }
-          );
+          if (existing) {
+            await db.orm.public.Product.where({ id: existing.id }).update(doc);
+          } else {
+            await db.orm.public.Product.create({ ...doc, createdAt: now });
+          }
 
           product.importedToDb = true;
           totalImported++;
         }
 
-        log(`Successfully committed and saved ${totalImported} items directly into the database!`);
+        log(`Successfully committed and saved ${totalImported} items directly into Prisma Postgres!`);
       } catch (dbErr: any) {
         log(`Warning during database save: ${dbErr.message}`);
       }

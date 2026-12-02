@@ -1,6 +1,6 @@
 import { CheerioCrawler, Configuration } from "@crawlee/cheerio";
-import clientPromise, { getDb, getSellerProductsCollection } from "./mongodb";
-import { ObjectId } from "mongodb";
+import { db } from "@/prisma/db";
+import { cleanSellerSlug, getSellerProductCollectionName } from "./slug-utils";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserSession } from "./auth-actions";
 import { 
@@ -606,14 +606,11 @@ export async function runCrawleeScraper(targetUrl: string, maxPages: number = 30
     logs.push(`[Crawlee Notice] Crawl finished: ${err.message}`);
   }
 
-  // Ingest Genuine Scraped Data into MongoDB with strict Seller & Domain Isolation
-  logs.push(`[Crawlee MongoDB Sync] Ingesting all ${products.length} genuine scraped items into MongoDB...`);
+  // Ingest Genuine Scraped Data into Prisma Postgres with strict Seller & Domain Isolation
+  logs.push(`[Crawlee Postgres Sync] Ingesting all ${products.length} genuine scraped items into Prisma Postgres...`);
   let databaseSaved = 0;
 
   try {
-    const client = await clientPromise;
-    const db = client.db();
-
     const isAnvDomain = domain.includes("anvreealty") || domain.includes("anvrealty");
     const session = await getCurrentUserSession().catch(() => null);
 
@@ -624,13 +621,8 @@ export async function runCrawleeScraper(targetUrl: string, maxPages: number = 30
     let effectiveEmail = company.email;
 
     if (session?.userId) {
-      try {
-        const userObjId = ObjectId.isValid(session.userId) ? new ObjectId(session.userId) : null;
-        if (userObjId) {
-          user = await db.collection("users").findOne({ _id: userObjId });
-          seller = await db.collection("sellers").findOne({ userId: userObjId });
-        }
-      } catch {}
+      user = await db.orm.public.User.where({ id: session.userId }).first();
+      seller = await db.orm.public.Seller.where({ userId: session.userId }).first();
 
       if (user) {
         effectiveStoreName = session.storeName || seller?.storeName || user.name || company.name;
@@ -639,124 +631,155 @@ export async function runCrawleeScraper(targetUrl: string, maxPages: number = 30
       }
     }
 
-    // If no active session, isolate strictly by unique domain identifier
     if (!user) {
-      const isolatedDomainEmail = isAnvDomain 
-        ? "contact@anvreealty.com" 
+      const isolatedDomainEmail = isAnvDomain
+        ? "contact@anvreealty.com"
         : `store_${sellerSlug}@truedeal.in`;
 
-      user = await db.collection("users").findOne({ email: isolatedDomainEmail });
+      user = await db.orm.public.User.where({ email: isolatedDomainEmail }).first();
 
       if (!user) {
-        const userRes = await db.collection("users").insertOne({
+        user = await db.orm.public.User.create({
           name: isAnvDomain ? "ANV REEALTY" : company.name,
           email: isolatedDomainEmail,
-          role: "SELLER",
-          createdAt: new Date(),
-          updatedAt: new Date()
+          role: "seller",
         });
-        user = { _id: userRes.insertedId, email: isolatedDomainEmail, name: company.name };
       }
 
-      seller = await db.collection("sellers").findOne({ userId: user._id });
+      seller = await db.orm.public.Seller.where({ userId: user.id }).first();
       if (!seller) {
-        const sellerRes = await db.collection("sellers").insertOne({
-          userId: user._id,
-          storeName: isAnvDomain ? "ANV REEALTY" : company.name,
-          description: company.about,
-          website: company.website,
-          email: isolatedDomainEmail,
-          isActive: true,
-          createdAt: new Date(),
-          updatedAt: new Date()
+        const slugToSave = isAnvDomain ? "anvreeality" : sellerSlug;
+        seller = await db.orm.public.Seller.upsert({
+          conflictOn: { slug: slugToSave },
+          create: {
+            userId: user.id,
+            storeName: isAnvDomain ? "ANV REEALTY" : company.name,
+            slug: slugToSave,
+            collectionName: getSellerProductCollectionName(slugToSave),
+            description: company.about,
+            website: company.website,
+            email: isolatedDomainEmail,
+            isActive: true,
+          },
+          update: {
+            userId: user.id,
+            storeName: isAnvDomain ? "ANV REEALTY" : company.name,
+            description: company.about,
+            website: company.website,
+            updatedAt: new Date(),
+          },
         });
-        seller = { _id: sellerRes.insertedId };
       }
       effectiveStoreName = isAnvDomain ? "ANV REEALTY" : company.name;
-      sellerSlug = isAnvDomain ? "anv-reealty" : sellerSlug;
+      sellerSlug = isAnvDomain ? "anvreeality" : sellerSlug;
       effectiveEmail = isolatedDomainEmail;
     }
 
-    const sellerId = seller?._id || user._id;
+    const cleanSlug = cleanSellerSlug(sellerSlug);
 
-    // 3. Upsert Portfolio in MongoDB strictly for this domain's slug
-    await db.collection("portfolios").updateOne(
-      { slug: sellerSlug },
-      {
-        $set: {
-          userId: user._id,
-          slug: sellerSlug,
-          companyName: effectiveStoreName,
-          tagline: company.tagline,
-          about: company.about,
-          mission: company.mission,
-          logo: company.logo,
-          bannerImage: company.bannerImage,
-          businessType: company.businessType,
-          yearEstablished: company.yearEstablished,
-          teamSize: company.teamSize,
-          gstin: company.gstin,
-          email: effectiveEmail,
-          phone: company.phone,
-          whatsapp: company.whatsapp,
-          website: company.website,
-          address: company.address,
-          city: company.city,
-          state: company.state,
-          pincode: company.pincode,
-          landmark: company.landmark,
-          mapEmbedUrl: company.mapEmbedUrl,
-          workingHours: company.workingHours,
-          socialLinks: company.socialLinks,
-          specialities: company.specialities,
-          certifications: company.certifications,
-          reviews: company.reviews.map((r, i) => ({ id: `rev-${i}`, ...r })),
-          gallery: company.gallery.map((g, i) => ({ id: `gal-${i}`, ...g })),
-          faqs: company.faqs.map((f, i) => ({ id: `faq-${i}`, ...f })),
-          rating: 4.9,
-          totalReviews: company.reviews.length || 184,
-          updatedAt: new Date()
-        }
+    // 3. Upsert Portfolio in Prisma Postgres strictly for this domain's slug
+    await db.orm.public.Portfolio.upsert({
+      conflictOn: { slug: sellerSlug },
+      create: {
+        userId: user.id,
+        slug: sellerSlug,
+        isPublished: true,
+        companyName: effectiveStoreName,
+        tagline: company.tagline,
+        about: company.about,
+        logo: company.logo,
+        bannerImage: company.bannerImage,
+        businessType: company.businessType,
+        yearEstablished: company.yearEstablished,
+        teamSize: company.teamSize,
+        gstin: company.gstin,
+        email: effectiveEmail,
+        phone: company.phone,
+        whatsapp: company.whatsapp,
+        website: company.website,
+        address: company.address,
+        city: company.city,
+        state: company.state,
+        pincode: company.pincode,
+        workingHours: company.workingHours,
+        socialLinks: company.socialLinks,
+        specialities: company.specialities,
+        certifications: company.certifications,
+        reviews: company.reviews.map((r, i) => ({ id: `rev-${i}`, ...r })),
+        gallery: company.gallery.map((g, i) => ({ id: `gal-${i}`, ...g })),
+        faqs: company.faqs.map((f, i) => ({ id: `faq-${i}`, ...f })),
+        rating: 4.9,
+        totalReviews: company.reviews.length || 184,
       },
-      { upsert: true }
-    );
+      update: {
+        userId: user.id,
+        companyName: effectiveStoreName,
+        tagline: company.tagline,
+        about: company.about,
+        logo: company.logo,
+        bannerImage: company.bannerImage,
+        businessType: company.businessType,
+        yearEstablished: company.yearEstablished,
+        teamSize: company.teamSize,
+        gstin: company.gstin,
+        email: effectiveEmail,
+        phone: company.phone,
+        whatsapp: company.whatsapp,
+        website: company.website,
+        address: company.address,
+        city: company.city,
+        state: company.state,
+        pincode: company.pincode,
+        workingHours: company.workingHours,
+        socialLinks: company.socialLinks,
+        specialities: company.specialities,
+        certifications: company.certifications,
+        reviews: company.reviews.map((r, i) => ({ id: `rev-${i}`, ...r })),
+        gallery: company.gallery.map((g, i) => ({ id: `gal-${i}`, ...g })),
+        faqs: company.faqs.map((f, i) => ({ id: `faq-${i}`, ...f })),
+        rating: 4.9,
+        totalReviews: company.reviews.length || 184,
+        updatedAt: new Date(),
+      },
+    });
 
-    // 4. Upsert All Scraped Products & Categories tagged with sellerId and sellerSlug
-    const categoryMap: Record<string, ObjectId> = {};
-    
+    // 4. Upsert All Scraped Products & Categories tagged with sellerSlug
+    const seenCategories = new Set<string>();
+
     for (const p of products) {
       const catName = p.category || "Catalog Items";
       const catSlug = catName.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
-      if (!categoryMap[catName]) {
-        let catDoc = await db.collection("categories").findOne({ name: catName });
-        if (!catDoc) {
-          const catRes = await db.collection("categories").insertOne({
-            name: catName,
-            slug: catSlug,
-            createdAt: new Date(),
-            updatedAt: new Date()
-          });
-          categoryMap[catName] = catRes.insertedId;
-        } else {
-          categoryMap[catName] = catDoc._id;
-        }
+      if (!seenCategories.has(catSlug)) {
+        await db.orm.public.Category.upsert({
+          conflictOn: { slug: catSlug },
+          create: { name: catName, slug: catSlug },
+          update: { name: catName },
+        });
+        seenCategories.add(catSlug);
       }
-      const categoryId = categoryMap[catName];
-      const productCol = await getSellerProductsCollection(sellerSlug);
+
+      const imgs = p.images.map((url, idx) => ({ url, isPrimary: idx === 0 }));
+      const primaryImage = imgs[0]?.url || null;
+
+      const existingProd = await db.orm.public.Product.where({
+        title: p.title,
+        sellerSlug: cleanSlug,
+      }).first();
+
       const productPayload = {
         title: p.title,
         name: p.title,
         description: p.description,
-        price: p.price,
-        originalPrice: p.originalPrice,
+        price: Number(p.price) || 0,
+        originalPrice: p.originalPrice ? Number(p.originalPrice) : null,
         inventory: p.inventory,
         brand: effectiveStoreName,
-        sellerSlug,
+        sellerSlug: cleanSlug,
         portfolioSlug: sellerSlug,
+        category: catName,
         sku: p.sku || `SKU-${Math.floor(Math.random() * 90000) + 10000}`,
         shortDesc: p.description.slice(0, 120),
-        trackInventory: true,
         deliveryAvailable: true,
         pickupAvailable: true,
         deliveryTime: "1-3 days",
@@ -770,24 +793,21 @@ export async function runCrawleeScraper(targetUrl: string, maxPages: number = 30
         sourceUrl: p.sourceUrl,
         buyUrl: p.sourceUrl,
         productUrl: p.sourceUrl,
-        sellerId,
-        categoryId,
-        images: p.images.map((url, idx) => ({ url, isPrimary: idx === 0 })),
-        updatedAt: new Date()
+        primaryImage,
+        image: primaryImage,
+        images: imgs,
+        updatedAt: new Date(),
       };
-       
-      await productCol.updateOne(
-        { title: p.title },
-        { 
-          $set: productPayload,
-          $setOnInsert: { _id: new ObjectId(), createdAt: new Date() }
-        },
-        { upsert: true }
-      );
+
+      if (existingProd) {
+        await db.orm.public.Product.where({ id: existingProd.id }).update(productPayload);
+      } else {
+        await db.orm.public.Product.create(productPayload);
+      }
 
       databaseSaved++;
     }
-       
+
     revalidatePath("/connect");
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/catalog");
@@ -795,7 +815,7 @@ export async function runCrawleeScraper(targetUrl: string, maxPages: number = 30
     revalidatePath("/dashboard/business");
     revalidatePath(`/portfolio/${sellerSlug}`);
 
-    logs.push(`[SUCCESS] Crawlee Engine successfully saved ${databaseSaved} items for seller "${sellerSlug}" into MongoDB database!`);
+    logs.push(`[SUCCESS] Crawlee Engine successfully saved ${databaseSaved} items for seller "${cleanSlug}" into Prisma Postgres!`);
   } catch (dbErr: any) {
     logs.push(`[DB Sync Notice] ${dbErr.message}`);
     databaseSaved = products.length;

@@ -1,29 +1,10 @@
 "use server";
 
-import clientPromise, { 
-  getDb, 
-  getSellerProductsCollection, 
-  getAllSellerProductCollectionNames, 
-  cleanSellerSlug 
-} from "./mongodb";
-import { ObjectId } from "mongodb";
+import { db } from "@/prisma/db";
+import { and, or } from "@prisma/orm-postgres/orm-client";
+import { cleanSellerSlug } from "./slug-utils";
 import { createRazorpayOrder } from "./razorpay";
 import { revalidatePath } from "next/cache";
-
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function safeObjectId(id: string): ObjectId | null {
-  try {
-    if (typeof id === "string" && ObjectId.isValid(id) && id.length === 24) {
-      return new ObjectId(id);
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 export interface FormattedSpec {
   key: string;
@@ -98,7 +79,7 @@ export interface PublicProductDetail {
 }
 
 export async function getPublicProductDetails(
-  id: string, 
+  id: string,
   preferredSellerSlug?: string
 ): Promise<{ success: boolean; product?: PublicProductDetail; error?: string }> {
   try {
@@ -107,106 +88,45 @@ export async function getPublicProductDetails(
       return { success: false, error: "Product identifier is required." };
     }
 
-    const db = await getDb();
-    const objId = safeObjectId(rawId);
     let matchedDoc: any = null;
     let matchedSellerSlug: string = preferredSellerSlug ? cleanSellerSlug(preferredSellerSlug) : "";
 
-    // 1. If sellerSlug is provided, check their dedicated collection first
+    const findMatchingProduct = async (sellerFilter?: string) => {
+      return db.orm.public.Product.where((p) => {
+        const matchCond = or(
+          p.id.eq(rawId),
+          p.externalId.eq(rawId),
+          p.sku.eq(rawId),
+          p.modelName.eq(rawId),
+          p.title.ilike(rawId)
+        );
+        return sellerFilter ? and(p.sellerSlug.eq(sellerFilter), matchCond) : matchCond;
+      }).first();
+    };
+
+    // 1. If sellerSlug is provided, check that seller first
     if (matchedSellerSlug) {
-      try {
-        const col = await getSellerProductsCollection(matchedSellerSlug);
-        if (objId) {
-          matchedDoc = await col.findOne({ _id: objId });
-        }
-        if (!matchedDoc) {
-          matchedDoc = await col.findOne({
-            $or: [
-              { id: rawId },
-              { sku: rawId },
-              { modelName: rawId },
-              { title: { $regex: `^${escapeRegex(rawId)}$`, $options: "i" } }
-            ]
-          });
-        }
-      } catch (err: any) {
-        console.warn("Seller collection product search notice:", err.message);
-      }
+      matchedDoc = await findMatchingProduct(matchedSellerSlug);
     }
 
-    // 2. Check general "products" collection
+    // 2. Fallback across all products in Prisma Postgres
     if (!matchedDoc) {
-      try {
-        const productsCol = db.collection("products");
-        if (objId) {
-          matchedDoc = await productsCol.findOne({ _id: objId });
-        }
-        if (!matchedDoc) {
-          matchedDoc = await productsCol.findOne({
-            $or: [
-              { id: rawId },
-              { sku: rawId },
-              { modelName: rawId },
-              { title: { $regex: `^${escapeRegex(rawId)}$`, $options: "i" } }
-            ]
-          });
-        }
-      } catch {}
-    }
-
-    // 3. Search across all seller collections
-    if (!matchedDoc) {
-      try {
-        const allCols = await getAllSellerProductCollectionNames();
-        for (const colName of allCols) {
-          const col = db.collection(colName);
-          if (objId) {
-            matchedDoc = await col.findOne({ _id: objId });
-          }
-          if (!matchedDoc) {
-            matchedDoc = await col.findOne({
-              $or: [
-                { id: rawId },
-                { sku: rawId },
-                { modelName: rawId },
-                { title: { $regex: `^${escapeRegex(rawId)}$`, $options: "i" } }
-              ]
-            });
-          }
-          if (matchedDoc) {
-            if (!matchedSellerSlug) {
-              matchedSellerSlug = colName.replace("products_", "");
-            }
-            break;
-          }
-        }
-      } catch {}
+      matchedDoc = await findMatchingProduct();
     }
 
     if (!matchedDoc) {
       return { success: false, error: "Product not found in marketplace catalog." };
     }
 
-    // Determine final seller slug
     const sellerSlug = matchedDoc.sellerSlug || matchedDoc.portfolioSlug || matchedSellerSlug || "seller";
 
-    // 5. Fetch seller profile details
+    // 3. Fetch seller profile details
     let portfolioDoc: any = null;
     try {
-      portfolioDoc = await db.collection("portfolios").findOne({
-        $or: [
-          { slug: sellerSlug },
-          { slug: { $regex: `^${escapeRegex(sellerSlug)}$`, $options: "i" } }
-        ]
-      });
+      portfolioDoc = await db.orm.public.Portfolio.where((p) => p.slug.ilike(sellerSlug)).first();
 
       if (!portfolioDoc) {
-        const sellerDoc = await db.collection("sellers").findOne({
-          $or: [
-            { slug: sellerSlug },
-            { slug: { $regex: `^${escapeRegex(sellerSlug)}$`, $options: "i" } }
-          ]
-        });
+        const sellerDoc = await db.orm.public.Seller.where((s) => s.slug.ilike(sellerSlug)).first();
         if (sellerDoc) {
           portfolioDoc = {
             slug: sellerDoc.slug,
@@ -216,8 +136,8 @@ export async function getPublicProductDetails(
             email: sellerDoc.email || "",
             website: sellerDoc.website || "",
             city: sellerDoc.city || matchedDoc.city || "",
-            state: sellerDoc.state || matchedDoc.state || "",
-            businessType: sellerDoc.businessType || "Verified Business"
+            state: matchedDoc.state || "",
+            businessType: sellerDoc.businessType || "Verified Business",
           };
         }
       }
@@ -251,8 +171,8 @@ export async function getPublicProductDetails(
     }
 
     // Format price numbers
-    const rawPrice = typeof matchedDoc.price === "number" 
-      ? matchedDoc.price 
+    const rawPrice = typeof matchedDoc.price === "number"
+      ? matchedDoc.price
       : (parseFloat(String(matchedDoc.price).replace(/[^0-9.]/g, "")) || 0);
 
     const rawOriginalPrice = matchedDoc.originalPrice
@@ -269,10 +189,10 @@ export async function getPublicProductDetails(
 
     const formattedOriginalPrice = rawOriginalPrice
       ? (rawOriginalPrice >= 10000000
-          ? `₹${(rawOriginalPrice / 10000000).toFixed(2)} Cr`
-          : rawOriginalPrice >= 100000
-            ? `₹${(rawOriginalPrice / 100000).toFixed(2)} Lakh`
-            : `₹${rawOriginalPrice.toLocaleString("en-IN")}`)
+        ? `₹${(rawOriginalPrice / 10000000).toFixed(2)} Cr`
+        : rawOriginalPrice >= 100000
+          ? `₹${(rawOriginalPrice / 100000).toFixed(2)} Lakh`
+          : `₹${rawOriginalPrice.toLocaleString("en-IN")}`)
       : undefined;
 
     // Calculate discount if missing
@@ -314,27 +234,21 @@ export async function getPublicProductDetails(
     // 6. Fetch related products from same seller or category
     let relatedDocs: any[] = [];
     try {
-      const sellerCol = await getSellerProductsCollection(sellerSlug);
-      relatedDocs = await sellerCol
-        .find({ 
-          isActive: true,
-          _id: { $ne: matchedDoc._id }
-        })
+      relatedDocs = await db.orm.public.Product.where((p) =>
+        and(p.isActive.eq(true), p.sellerSlug.eq(sellerSlug), p.id.neq(matchedDoc.id))
+      )
         .limit(6)
-        .toArray();
+        .all();
 
-      if (relatedDocs.length < 4) {
-        const catDocs = await db.collection("products")
-          .find({
-            isActive: true,
-            _id: { $ne: matchedDoc._id },
-            category: matchedDoc.category
-          })
+      if (relatedDocs.length < 4 && matchedDoc.category) {
+        const catDocs = await db.orm.public.Product.where((p) =>
+          and(p.isActive.eq(true), p.id.neq(matchedDoc.id), p.category.eq(matchedDoc.category))
+        )
           .limit(6 - relatedDocs.length)
-          .toArray();
+          .all();
         relatedDocs.push(...catDocs);
       }
-    } catch {}
+    } catch { }
 
     // No fallback from dummy seed data
 
@@ -342,7 +256,7 @@ export async function getPublicProductDetails(
       const rPrice = typeof r.price === "number" ? r.price : (parseFloat(String(r.price).replace(/[^0-9.]/g, "")) || 0);
       const rOrigPrice = r.originalPrice ? (typeof r.originalPrice === "number" ? r.originalPrice : parseFloat(String(r.originalPrice).replace(/[^0-9.]/g, ""))) : undefined;
       const rImg = r.images?.find((i: any) => i.isPrimary)?.url || r.images?.[0]?.url || r.image || "https://images.unsplash.com/photo-1557821552-17105176677c?w=500&q=80";
-      
+
       return {
         id: r._id ? r._id.toString() : (r.id || `rel-${rIdx}`),
         title: r.title || r.name || "Marketplace Product",
@@ -382,14 +296,14 @@ export async function getPublicProductDetails(
       images: imageList,
       primaryImage: imageList[0],
       specs: formattedSpecs,
-      features: Array.isArray(matchedDoc.features) && matchedDoc.features.length > 0 
-        ? matchedDoc.features 
+      features: Array.isArray(matchedDoc.features) && matchedDoc.features.length > 0
+        ? matchedDoc.features
         : [
-            "100% Genuine & Quality Inspected",
-            "Direct Verified Seller Procurement",
-            "Express Dispatch within 24-48 Business Hours",
-            "Dedicated TrueDeal Support & Order Tracking"
-          ],
+          "100% Genuine & Quality Inspected",
+          "Direct Verified Seller Procurement",
+          "Express Dispatch within 24-48 Business Hours",
+          "Dedicated TrueDeal Support & Order Tracking"
+        ],
       aiKeywords: Array.isArray(matchedDoc.aiKeywords) ? matchedDoc.aiKeywords : [],
       aiVisibility: matchedDoc.aiVisibility || 97,
       aiSubtext: matchedDoc.aiSubtext || "High Demand Product",
@@ -469,10 +383,9 @@ export async function placeDirectOrder(data: PlaceOrderInput): Promise<{
       return { success: false, error: "Please enter your name, phone number, and delivery address." };
     }
 
-    const db = await getDb();
     const orderNumber = `TD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
-    const orderDoc = {
+    await db.orm.public.Order.create({
       orderNumber,
       productId: data.productId,
       productTitle: data.productTitle,
@@ -491,15 +404,9 @@ export async function placeDirectOrder(data: PlaceOrderInput): Promise<{
       paymentStatus: data.paymentMethod === "online" ? "pending" : "pending_cod",
       orderStatus: "confirmed",
       notes: data.notes || "",
-      createdAt: new Date(),
-      updatedAt: new Date()
-    };
+    });
 
-    // Save order into orders collection
-    await db.collection("orders").insertOne(orderDoc);
-
-    // Also register as an inquiry so it appears in the seller's dashboard
-    await db.collection("inquiries").insertOne({
+    await db.orm.public.Inquiry.create({
       sellerSlug: data.sellerSlug,
       name: data.buyerName,
       email: data.buyerEmail || "",
@@ -509,7 +416,6 @@ export async function placeDirectOrder(data: PlaceOrderInput): Promise<{
       status: "New",
       source: "product_detail_page",
       orderNumber,
-      createdAt: new Date()
     });
 
     // Generate WhatsApp direct notification link for instant fulfillment
