@@ -1,0 +1,327 @@
+// use prisma-8
+
+model User {
+  id               String      @id @onCreate(cuid(2))
+  name             String?
+  firstName        String?
+  lastName         String?
+  email            String      @unique
+  emailVerified    DateTime?
+  image            String?
+  avatar           String?
+  passwordSalt     String?
+  passwordHash     String?
+  role             String      @default("customer")
+  phone            String?
+  isAdmin          Boolean     @default(false)
+  twoFactorEnabled Boolean     @default(false)
+  billing          Json(storage: jsonb)?
+  apiKeys          Json(storage: jsonb)?
+  createdAt        DateTime    @default(now()) @onCreate(now())
+  updatedAt        DateTime    @default(now()) @onCreate(now()) @onUpdate(now())
+
+  sellers    Seller[]
+  portfolios Portfolio[]
+
+  @@map("users")
+}
+
+model Otp {
+  id         String   @id @onCreate(cuid(2))
+  identifier String   @unique
+  otp        String
+  isEmail    Boolean  @default(false)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now()) @onCreate(now())
+
+  @@index([expiresAt])
+  @@map("otps")
+}
+
+model Seller {
+  id             String   @id @onCreate(cuid(2))
+  userId         String?
+  legacyUserId   String?
+  storeName      String
+  slug           String   @unique
+  collectionName String?
+  phone          String?
+  email          String?
+  businessType   String?
+  city           String?
+  website        String?
+  gstin          String?
+  description    String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now()) @onCreate(now())
+  updatedAt      DateTime @default(now()) @onCreate(now()) @onUpdate(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@map("sellers")
+}
+
+model Portfolio {
+  id              String   @id @onCreate(cuid(2))
+  userId          String?
+  legacyUserId    String?
+  slug            String   @unique
+  isPublished     Boolean  @default(false)
+  companyName     String
+  tagline         String?
+  about           String?
+  logo            String?
+  bannerImage     String?
+  businessType    String?
+  yearEstablished String?
+  teamSize        String?
+  gstin           String?
+  address         String?
+  city            String?
+  state           String?
+  pincode         String?
+  country         String?
+  workingHours    Json(storage: jsonb)?
+  phone           String?
+  whatsapp        String?
+  email           String?
+  website         String?
+  socialLinks     Json(storage: jsonb)?
+  specialities    Json(storage: jsonb)?
+  certifications  Json(storage: jsonb)?
+  achievements    Json(storage: jsonb)?
+  rating          Float    @default(0)
+  totalReviews    Int      @default(0)
+  reviews         Json(storage: jsonb)?
+  gallery         Json(storage: jsonb)?
+  faqs            Json(storage: jsonb)?
+  createdAt       DateTime @default(now()) @onCreate(now())
+  updatedAt       DateTime @default(now()) @onCreate(now()) @onUpdate(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@map("portfolios")
+}
+
+model Category {
+  id         String  @id @onCreate(cuid(2))
+  name       String
+  slug       String  @unique
+  icon       String?
+  count      String?
+  tags       Json(storage: jsonb)?
+  isFeatured Boolean @default(false)
+  order      Int     @default(0)
+
+  @@map("categories")
+}
+
+model Product {
+  id                String   @id @onCreate(cuid(2))
+  externalId        String?
+  title             String
+  name              String?
+  modelName         String?
+  brand             String?
+  category          String?
+  type              String?
+  sellerSlug        String
+  portfolioSlug     String?
+  sourceCollection  String?
+  price             Float    @default(0)
+  originalPrice     Float?
+  discount          String?
+  shortDesc         String?
+  description       String?
+  sku               String?
+  inventory         Int      @default(25)
+  inStock           Boolean  @default(true)
+  isActive          Boolean  @default(true)
+  primaryImage      String?
+  image             String?
+  images            Json(storage: jsonb)?
+  specs             Json(storage: jsonb)?
+  aiKeywords        Json(storage: jsonb)?
+  aiSubtext         String?
+  aiVisibility      Int?
+  attention         Boolean  @default(false)
+  sparkles          Boolean  @default(false)
+  badgeType         String?
+  deliveryAvailable Boolean  @default(true)
+  deliveryTime      String?
+  pickupAvailable   Boolean  @default(false)
+  buyUrl            String?
+  productUrl        String?
+  sourceUrl         String?
+  sourceType        String?
+  sourceDocument    String?
+  dataUrl           String?
+  createdAt         DateTime @default(now()) @onCreate(now())
+  updatedAt         DateTime @default(now()) @onCreate(now()) @onUpdate(now())
+
+  @@index([sellerSlug])
+  @@index([category])
+  @@index([isActive])
+  @@map("products")
+}
+
+model Order {
+  id              String   @id @onCreate(cuid(2))
+  orderNumber     String   @unique
+  productId       String?
+  productTitle    String
+  sellerSlug      String
+  sellerName      String?
+  buyerName       String
+  buyerEmail      String?
+  buyerPhone      String
+  shippingAddress String
+  city            String?
+  pincode         String?
+  quantity        Int      @default(1)
+  unitPrice       Float    @default(0)
+  totalAmount     Float    @default(0)
+  paymentMethod   String
+  paymentStatus   String   @default("pending")
+  orderStatus     String   @default("confirmed")
+  notes           String?
+  createdAt       DateTime @default(now()) @onCreate(now())
+  updatedAt       DateTime @default(now()) @onCreate(now()) @onUpdate(now())
+
+  @@index([sellerSlug])
+  @@map("orders")
+}
+
+model Inquiry {
+  id           String   @id @onCreate(cuid(2))
+  sellerSlug   String
+  name         String
+  email        String?
+  phone        String?
+  productTitle String?
+  message      String
+  status       String   @default("New")
+  source       String?
+  orderNumber  String?
+  createdAt    DateTime @default(now()) @onCreate(now())
+
+  @@index([sellerSlug])
+  @@index([status])
+  @@map("inquiries")
+}
+
+model ChatSession {
+  id                 String        @id @onCreate(cuid(2))
+  sessionId          String        @unique
+  userId             String
+  title              String
+  isPinned           Boolean       @default(false)
+  messageCount       Int           @default(0)
+  lastMessageSnippet String?
+  createdAt          DateTime      @default(now()) @onCreate(now())
+  updatedAt          DateTime      @default(now()) @onCreate(now()) @onUpdate(now())
+
+  messages ChatMessage[]
+
+  @@index([userId])
+  @@index([updatedAt])
+  @@map("chat_sessions")
+}
+
+model ChatMessage {
+  id        String   @id @onCreate(cuid(2))
+  sessionId String
+  role      String
+  content   String
+  metadata  Json(storage: jsonb)?
+  createdAt DateTime @default(now()) @onCreate(now())
+
+  session ChatSession @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([createdAt])
+  @@map("chat_messages")
+}
+
+model VisitorEvent {
+  id          String   @id @onCreate(cuid(2))
+  visitorId   String
+  sessionId   String?
+  path        String?
+  storeSlug   String?
+  isHeartbeat Boolean  @default(false)
+  device      String?
+  browser     String?
+  os          String?
+  channel     String?
+  referrer    String?
+  ip          String?
+  city        String?
+  state       String?
+  country     String?
+  createdAt   DateTime @default(now()) @onCreate(now())
+
+  @@index([visitorId])
+  @@index([storeSlug])
+  @@index([createdAt])
+  @@map("visitor_events")
+}
+
+model Search {
+  id              String   @id @onCreate(cuid(2))
+  query           String
+  visitorId       String?
+  userId          String?
+  sessionId       String?
+  userEmail       String?
+  userName        String?
+  resultsCount    Int      @default(0)
+  matchedListings Json(storage: jsonb)?
+  appliedFilters  Json(storage: jsonb)?
+  ip              String?
+  userAgent       String?
+  source          String?
+  createdAt       DateTime @default(now()) @onCreate(now())
+
+  @@index([createdAt])
+  @@map("searches")
+}
+
+model SearchLog {
+  id              String   @id @onCreate(cuid(2))
+  query           String
+  visitorId       String?
+  userId          String?
+  sessionId       String?
+  userEmail       String?
+  userName        String?
+  resultsCount    Int      @default(0)
+  matchedListings Json(storage: jsonb)?
+  appliedFilters  Json(storage: jsonb)?
+  ip              String?
+  userAgent       String?
+  source          String?
+  createdAt       DateTime @default(now()) @onCreate(now())
+
+  @@index([createdAt])
+  @@map("search_logs")
+}
+
+model PlatformSetting {
+  id                 String   @id @onCreate(cuid(2))
+  key                String   @unique
+  marketplaceName    String?
+  tagline            String?
+  supportEmail       String?
+  supportPhone       String?
+  maintenanceMode    Boolean  @default(false)
+  announcementBanner Json(storage: jsonb)?
+  geminiModel        String?
+  razorpayMode       String?
+  autoVerifySellers  Boolean  @default(false)
+  updatedAt          DateTime @default(now()) @onCreate(now()) @onUpdate(now())
+
+  @@map("platform_settings")
+}

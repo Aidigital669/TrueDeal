@@ -1,7 +1,8 @@
 "use server";
 
-import clientPromise, { getDb, getSellerProductsCollection, getSellerProductCollectionName } from "./mongodb";
-import { ObjectId } from "mongodb";
+import { db } from "@/prisma/db";
+import { and, or } from "@prisma/orm-postgres/orm-client";
+import { cleanSellerSlug, getSellerProductCollectionName } from "./slug-utils";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserSession } from "./auth-actions";
 import { cookies } from "next/headers";
@@ -152,64 +153,104 @@ const DEFAULT_PORTFOLIO: PortfolioData = {
   faqs: []
 };
 
-function safeObjectId(id?: string): ObjectId | null {
-  if (!id) return null;
-  try {
-    if (ObjectId.isValid(id) && String(new ObjectId(id)) === id) {
-      return new ObjectId(id);
-    }
-  } catch {}
-  return null;
+function pickPortfolioFields(data: Record<string, any>) {
+  const out: Record<string, any> = {};
+  const allowed = [
+    "userId",
+    "legacyUserId",
+    "slug",
+    "isPublished",
+    "companyName",
+    "tagline",
+    "about",
+    "logo",
+    "bannerImage",
+    "businessType",
+    "yearEstablished",
+    "teamSize",
+    "gstin",
+    "address",
+    "city",
+    "state",
+    "pincode",
+    "country",
+    "workingHours",
+    "phone",
+    "whatsapp",
+    "email",
+    "website",
+    "socialLinks",
+    "specialities",
+    "certifications",
+    "achievements",
+    "rating",
+    "totalReviews",
+    "reviews",
+    "gallery",
+    "faqs",
+  ];
+  for (const key of allowed) {
+    if (data[key] !== undefined) out[key] = data[key];
+  }
+  return out;
 }
 
 /**
- * Fetch portfolio for the seller dashboard editor from Truedeal DB
+ * Fetch portfolio for the seller dashboard editor from Prisma Postgres
  */
 export async function getSellerPortfolio(): Promise<{ success: boolean; portfolio: PortfolioData }> {
   try {
     const session = await getCurrentUserSession();
     const slug = session?.slug || "anvreeality";
-    const db = await getDb();
-    
-    let portfolioDoc = await db.collection("portfolios").findOne({
-      $or: [{ slug }, { userId: safeObjectId(session?.userId) || undefined }].filter(Boolean)
-    });
+
+    let portfolioDoc: any = await db.orm.public.Portfolio.where((p) =>
+      session?.userId ? or(p.slug.eq(slug), p.userId.eq(session.userId)) : p.slug.eq(slug)
+    ).first();
 
     if (!portfolioDoc) {
       const isAnv = slug.includes("anv");
-      const sellerDoc = await db.collection("sellers").findOne({
-        $or: [{ slug }, ...(isAnv ? [{ slug: "anv-reealty" }, { slug: "anvreeality" }] : [])]
-      });
-      const storeName = sellerDoc?.storeName || session?.storeName || session?.name || (isAnv ? "ANV REEALTY" : "ANV REEALTY");
-      
-      const newDoc: any = {
-        ...DEFAULT_PORTFOLIO,
+      const sellerSlugs = Array.from(
+        new Set([slug, ...(isAnv ? ["anv-reealty", "anvreeality"] : [])])
+      );
+      const sellerDoc = await db.orm.public.Seller.where((s) => s.slug.in(sellerSlugs)).first();
+      const storeName = sellerDoc?.storeName || session?.storeName || session?.name || "ANV REEALTY";
+
+      portfolioDoc = await db.orm.public.Portfolio.create({
         slug,
+        isPublished: true,
         companyName: storeName,
         tagline: sellerDoc?.businessType ? `Verified ${sellerDoc.businessType}` : "",
         about: sellerDoc?.description || "",
         businessType: sellerDoc?.businessType || "Verified Business",
         city: sellerDoc?.city || "",
-        address: sellerDoc?.address || "",
+        address: "",
         email: sellerDoc?.email || session?.email || "",
         phone: sellerDoc?.phone || "",
-        whatsapp: sellerDoc?.whatsapp || sellerDoc?.phone || "",
+        whatsapp: sellerDoc?.phone || "",
         website: sellerDoc?.website || "",
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      await db.collection("portfolios").insertOne(newDoc);
-      portfolioDoc = newDoc;
+        workingHours: [],
+        socialLinks: {},
+        specialities: [],
+        certifications: [],
+        achievements: [],
+        rating: 5.0,
+        totalReviews: 0,
+        reviews: [],
+        gallery: [],
+        faqs: [],
+      });
     }
-    
+
     const plainDoc = portfolioDoc ? JSON.parse(JSON.stringify(portfolioDoc)) : null;
-    
-    const portfolio: PortfolioData = plainDoc ? {
-      ...DEFAULT_PORTFOLIO,
-      ...plainDoc,
-      _id: plainDoc._id?.toString() || ""
-    } : DEFAULT_PORTFOLIO;
-    
+
+    const portfolio: PortfolioData = plainDoc
+      ? {
+          ...DEFAULT_PORTFOLIO,
+          ...plainDoc,
+          _id: plainDoc.id || plainDoc._id || "",
+        }
+      : DEFAULT_PORTFOLIO;
+
     return { success: true, portfolio };
   } catch (error: any) {
     console.error("Error retrieving seller portfolio:", error);
@@ -218,51 +259,61 @@ export async function getSellerPortfolio(): Promise<{ success: boolean; portfoli
 }
 
 /**
- * Save / Update portfolio from seller dashboard editor into Truedeal DB
+ * Save / Update portfolio from seller dashboard editor into Prisma Postgres
  */
-export async function saveSellerPortfolio(data: Partial<PortfolioData>): Promise<{ success: boolean; slug?: string; error?: string }> {
+export async function saveSellerPortfolio(
+  data: Partial<PortfolioData>
+): Promise<{ success: boolean; slug?: string; error?: string }> {
   try {
     const session = await getCurrentUserSession();
     const rawSlug = data.slug || session?.slug || "anvreeality";
-    const newSlug = rawSlug
-      .toLowerCase()
-      .trim()
-      .replace(/[^\w\s-]/g, "")
-      .replace(/[\s_-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "company-portfolio";
+    const newSlug =
+      rawSlug
+        .toLowerCase()
+        .trim()
+        .replace(/[^\w\s-]/g, "")
+        .replace(/[\s_-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "company-portfolio";
 
-    const db = await getDb();
-
-    const updatePayload: any = {
+    const cleanFields = pickPortfolioFields({
       ...data,
       slug: newSlug,
-      updatedAt: new Date()
-    };
-    delete updatePayload._id;
+    });
 
-    // Save into portfolios collection
-    await db.collection("portfolios").updateOne(
-      { slug: newSlug },
-      { $set: updatePayload, $setOnInsert: { createdAt: new Date() } },
-      { upsert: true }
-    );
+    await db.orm.public.Portfolio.upsert({
+      conflictOn: { slug: newSlug },
+      create: {
+        ...cleanFields,
+        slug: newSlug,
+        companyName: cleanFields.companyName || "Verified Storefront",
+      } as any,
+      update: {
+        ...cleanFields,
+        updatedAt: new Date(),
+      } as any,
+    });
 
-    // Sync Sellers Registry
-    await db.collection("sellers").updateOne(
-      { slug: newSlug },
-      { 
-        $set: {
-          storeName: data.companyName,
-          description: data.about,
-          phone: data.phone,
-          website: data.website,
-          city: data.city,
-          collectionName: getSellerProductCollectionName(newSlug),
-          updatedAt: new Date()
-        }
+    await db.orm.public.Seller.upsert({
+      conflictOn: { slug: newSlug },
+      create: {
+        slug: newSlug,
+        storeName: data.companyName || newSlug,
+        description: data.about ?? null,
+        phone: data.phone ?? null,
+        website: data.website ?? null,
+        city: data.city ?? null,
+        collectionName: getSellerProductCollectionName(newSlug),
       },
-      { upsert: true }
-    );
+      update: {
+        ...(data.companyName ? { storeName: data.companyName } : {}),
+        ...(data.about !== undefined ? { description: data.about } : {}),
+        ...(data.phone !== undefined ? { phone: data.phone } : {}),
+        ...(data.website !== undefined ? { website: data.website } : {}),
+        ...(data.city !== undefined ? { city: data.city } : {}),
+        collectionName: getSellerProductCollectionName(newSlug),
+        updatedAt: new Date(),
+      },
+    });
 
     if (session) {
       try {
@@ -308,28 +359,26 @@ export async function getPublicPortfolio(slug: string): Promise<{
       return { success: false, portfolio: null, products: [] };
     }
 
-    const db = await getDb();
-
-    // 1. Fetch portfolio from portfolios collection
-    let portfolioDoc: any = await db.collection("portfolios").findOne({
-      $or: [{ slug: cleanSlug }, { slug: { $regex: escapeRegex(cleanSlug), $options: "i" } }]
-    });
+    // 1. Fetch portfolio from Prisma Postgres
+    let portfolioDoc: any = await db.orm.public.Portfolio.where((p) =>
+      p.slug.ilike(`%${cleanSlug}%`)
+    ).first();
 
     if (!portfolioDoc) {
-      const sellerDoc = await db.collection("sellers").findOne({
-        $or: [{ slug: cleanSlug }, { slug: { $regex: escapeRegex(cleanSlug), $options: "i" } }]
-      });
+      const sellerDoc = await db.orm.public.Seller.where((s) =>
+        s.slug.ilike(`%${cleanSlug}%`)
+      ).first();
       if (sellerDoc) {
         portfolioDoc = {
           ...DEFAULT_PORTFOLIO,
           slug: sellerDoc.slug,
           companyName: sellerDoc.storeName,
-          about: sellerDoc.description,
-          phone: sellerDoc.phone,
-          email: sellerDoc.email,
-          website: sellerDoc.website,
-          city: sellerDoc.city,
-          businessType: sellerDoc.businessType
+          about: sellerDoc.description || "",
+          phone: sellerDoc.phone || "",
+          email: sellerDoc.email || "",
+          website: sellerDoc.website || "",
+          city: sellerDoc.city || "",
+          businessType: sellerDoc.businessType || "",
         };
       }
     }
@@ -342,28 +391,27 @@ export async function getPublicPortfolio(slug: string): Promise<{
     const portfolio: PortfolioData = {
       ...DEFAULT_PORTFOLIO,
       ...plainPortfolio,
-      _id: plainPortfolio._id?.toString() || ""
+      _id: plainPortfolio.id || plainPortfolio._id || "",
     };
 
-    // 2. Fetch products strictly from this seller's dedicated collection
-    const productsCol = await getSellerProductsCollection(cleanSlug);
-    let rawProducts = await productsCol
-      .find({ isActive: true })
-      .sort({ updatedAt: -1 })
+    // 2. Fetch products strictly for this seller
+    const normalizedSlug = cleanSellerSlug(cleanSlug);
+    const rawProducts = await db.orm.public.Product.where((p) =>
+      and(
+        p.isActive.eq(true),
+        or(
+          p.sellerSlug.eq(normalizedSlug),
+          p.sellerSlug.eq(cleanSlug),
+          p.portfolioSlug.eq(cleanSlug)
+        )
+      )
+    )
+      .orderBy((p) => p.updatedAt.desc())
       .limit(100)
-      .toArray();
+      .all();
 
-    // Fallback if legacy "products" collection has items
-    if (rawProducts.length === 0) {
-      rawProducts = await db.collection("products")
-        .find({ isActive: true, $or: [{ sellerSlug: cleanSlug }, { portfolioSlug: cleanSlug }] })
-        .sort({ updatedAt: -1 })
-        .limit(100)
-        .toArray();
-    }
-
-    const products = rawProducts.map((p) => ({
-      id: p._id.toString(),
+    const products = rawProducts.map((p: any) => ({
+      id: p.id,
       title: p.title || p.name || "Untitled Product",
       description: p.description || p.shortDesc || "",
       price: p.price,
@@ -371,12 +419,17 @@ export async function getPublicPortfolio(slug: string): Promise<{
       brand: p.brand || portfolio.companyName,
       category: p.category || "Database Listing",
       inventory: p.inventory,
-      image: p.images?.find((img: any) => img.isPrimary)?.url || p.images?.[0]?.url || (p as any).image || "https://images.unsplash.com/photo-1557821552-17105176677c?w=500&q=80",
+      image:
+        p.images?.find((img: any) => img.isPrimary)?.url ||
+        p.images?.[0]?.url ||
+        p.primaryImage ||
+        p.image ||
+        "https://images.unsplash.com/photo-1557821552-17105176677c?w=500&q=80",
       badgeType: p.badgeType || "website",
       aiVisibility: p.aiVisibility || 90,
       sourceUrl: p.sourceUrl || p.buyUrl || p.productUrl || "",
       buyUrl: p.buyUrl || p.sourceUrl || p.productUrl || "",
-      productUrl: p.productUrl || p.buyUrl || p.sourceUrl || ""
+      productUrl: p.productUrl || p.buyUrl || p.sourceUrl || "",
     }));
 
     return {
@@ -407,14 +460,17 @@ export async function submitPortfolioInquiry(data: {
   productTitle?: string;
 }) {
   try {
-    const db = await getDb();
-    
-    await db.collection("inquiries").insertOne({
-      ...data,
+    await db.orm.public.Inquiry.create({
+      sellerSlug: data.sellerSlug,
+      name: data.name,
+      email: data.email || null,
+      phone: data.phone || null,
+      productTitle: data.productTitle || null,
+      message: data.subject ? `${data.subject}: ${data.message}` : data.message,
       status: "NEW",
-      createdAt: new Date()
+      source: "portfolio",
     });
-    
+
     return { success: true };
   } catch (error: any) {
     console.error("Error submitting portfolio inquiry:", error);
@@ -423,13 +479,12 @@ export async function submitPortfolioInquiry(data: {
 }
 
 /**
- * Import and synchronize full scraped company data into Truedeal DB
+ * Import and synchronize full scraped company data into Prisma Postgres
  */
 export async function importScrapedPortfolioAction(companyData: any) {
   try {
     const session = await getCurrentUserSession();
     const slug = session?.slug || companyData.slug || "company-portfolio";
-    const db = await getDb();
 
     // Format reviews
     const scrapedReviews: PortfolioReview[] = (companyData.reviews || []).map((r: any, idx: number) => ({
@@ -544,29 +599,39 @@ export async function importScrapedPortfolioAction(companyData: any) {
       updatePayload.faqs = scrapedFaqs;
     }
 
-    await db.collection("portfolios").updateOne(
-      { slug },
-      { $set: updatePayload, $setOnInsert: { slug, isPublished: true, createdAt: new Date() } },
-      { upsert: true }
-    );
+    const cleanUpdate = pickPortfolioFields(updatePayload);
+    await db.orm.public.Portfolio.upsert({
+      conflictOn: { slug },
+      create: {
+        ...cleanUpdate,
+        slug,
+        isPublished: true,
+        companyName: cleanUpdate.companyName || slug,
+      } as any,
+      update: cleanUpdate as any,
+    });
 
-    // Sync to sellers registry
-    const sellerUpdate: any = { 
-      collectionName: getSellerProductCollectionName(slug),
-      updatedAt: new Date() 
-    };
-    if (companyData.name) sellerUpdate.storeName = companyData.name;
-    if (companyData.about) sellerUpdate.description = companyData.about;
-    if (companyData.website) sellerUpdate.website = companyData.website;
-    if (companyData.phone) sellerUpdate.phone = companyData.phone;
-    if (companyData.address) sellerUpdate.address = companyData.address;
-    if (companyData.city) sellerUpdate.city = companyData.city;
-
-    await db.collection("sellers").updateOne(
-      { slug },
-      { $set: sellerUpdate },
-      { upsert: true }
-    );
+    await db.orm.public.Seller.upsert({
+      conflictOn: { slug },
+      create: {
+        slug,
+        storeName: companyData.name || slug,
+        description: companyData.about ?? null,
+        website: companyData.website ?? null,
+        phone: companyData.phone ?? null,
+        city: companyData.city ?? null,
+        collectionName: getSellerProductCollectionName(slug),
+      },
+      update: {
+        ...(companyData.name ? { storeName: companyData.name } : {}),
+        ...(companyData.about ? { description: companyData.about } : {}),
+        ...(companyData.website ? { website: companyData.website } : {}),
+        ...(companyData.phone ? { phone: companyData.phone } : {}),
+        ...(companyData.city ? { city: companyData.city } : {}),
+        collectionName: getSellerProductCollectionName(slug),
+        updatedAt: new Date(),
+      },
+    });
 
     // Update active session cookie
     if (session) {
@@ -616,7 +681,6 @@ export async function importScrapedReviewsAction(reviews: Array<any>) {
   try {
     const session = await getCurrentUserSession();
     const slug = session?.slug || "anvreeality";
-    const db = await getDb();
 
     const formattedReviews: PortfolioReview[] = (reviews || []).map((r, idx) => ({
       id: `rev-${Date.now()}-${idx}`,
@@ -626,7 +690,7 @@ export async function importScrapedReviewsAction(reviews: Array<any>) {
       date: r.date || "Recent",
       comment: r.comment || "Great service.",
       verified: r.verified !== undefined ? Boolean(r.verified) : true,
-      avatar: r.avatar || `https://images.unsplash.com/photo-${1535713875002 + (idx % 10)}?w=120&q=80`
+      avatar: r.avatar || `https://images.unsplash.com/photo-${1535713875002 + (idx % 10)}?w=120&q=80`,
     }));
 
     let avgRating = 4.9;
@@ -635,18 +699,22 @@ export async function importScrapedReviewsAction(reviews: Array<any>) {
       avgRating = Number((sum / formattedReviews.length).toFixed(1));
     }
 
-    await db.collection("portfolios").updateOne(
-      { slug },
-      {
-        $set: {
-          reviews: formattedReviews,
-          totalReviews: formattedReviews.length,
-          rating: avgRating,
-          updatedAt: new Date()
-        }
+    await db.orm.public.Portfolio.upsert({
+      conflictOn: { slug },
+      create: {
+        slug,
+        companyName: session?.storeName || slug,
+        reviews: formattedReviews as any,
+        totalReviews: formattedReviews.length,
+        rating: avgRating,
       },
-      { upsert: true }
-    );
+      update: {
+        reviews: formattedReviews as any,
+        totalReviews: formattedReviews.length,
+        rating: avgRating,
+        updatedAt: new Date(),
+      },
+    });
 
     revalidatePath("/dashboard/portfolio");
     revalidatePath("/dashboard");
@@ -655,7 +723,7 @@ export async function importScrapedReviewsAction(reviews: Array<any>) {
     return {
       success: true,
       count: formattedReviews.length,
-      message: `Successfully imported ${formattedReviews.length} customer reviews into your portfolio!`
+      message: `Successfully imported ${formattedReviews.length} customer reviews into your portfolio!`,
     };
   } catch (error: any) {
     console.error("Error importing reviews:", error);
@@ -663,37 +731,55 @@ export async function importScrapedReviewsAction(reviews: Array<any>) {
   }
 }
 
+async function resolveTargetPortfolioForSession() {
+  const session = await getCurrentUserSession();
+  if (!session) return null;
+  if (session.userId) {
+    const byUser = await db.orm.public.Portfolio.where({ userId: session.userId }).first();
+    if (byUser) return { session, portfolio: byUser };
+  }
+  if (session.slug) {
+    const bySlug = await db.orm.public.Portfolio.where({ slug: session.slug }).first();
+    if (bySlug) return { session, portfolio: bySlug };
+  }
+  return { session, portfolio: null };
+}
+
 /**
  * Import ONLY Scraped Gallery Photos into Portfolio
  */
 export async function importScrapedGalleryAction(gallery: Array<any>) {
   try {
-    const db = await getDb();
-    const session = await getCurrentUserSession();
-    const userObjId = session?.userId ? safeObjectId(session.userId) : null;
-
-    let filter: any = userObjId ? { userId: userObjId } : (session?.slug ? { slug: session.slug } : { email: session?.email });
-    if (!filter) return { success: false, error: "Unauthorized" };
+    const resolved = await resolveTargetPortfolioForSession();
+    if (!resolved) return { success: false, error: "Unauthorized" };
 
     const formattedGallery: PortfolioGalleryItem[] = (gallery || [])
-      .filter(g => Boolean(g && g.url))
+      .filter((g) => Boolean(g && g.url))
       .map((g, idx) => ({
         id: `gal-${Date.now()}-${idx}`,
         url: g.url,
         caption: g.caption || `Showcase Photo ${idx + 1}`,
-        category: g.category || "Showcase"
+        category: g.category || "Showcase",
       }));
 
-    await db.collection("portfolios").updateOne(
-      filter,
-      {
-        $set: {
-          gallery: formattedGallery,
-          updatedAt: new Date()
-        }
-      },
-      { upsert: true }
-    );
+    if (resolved.portfolio) {
+      await db.orm.public.Portfolio.where({ id: resolved.portfolio.id }).update({
+        gallery: formattedGallery as any,
+        updatedAt: new Date(),
+      });
+    } else {
+      const slug = resolved.session.slug || "anvreeality";
+      await db.orm.public.Portfolio.upsert({
+        conflictOn: { slug },
+        create: {
+          slug,
+          userId: resolved.session.userId || null,
+          companyName: resolved.session.storeName || slug,
+          gallery: formattedGallery as any,
+        },
+        update: { gallery: formattedGallery as any, updatedAt: new Date() },
+      });
+    }
 
     revalidatePath("/dashboard/portfolio");
     revalidatePath("/dashboard");
@@ -702,7 +788,7 @@ export async function importScrapedGalleryAction(gallery: Array<any>) {
     return {
       success: true,
       count: formattedGallery.length,
-      message: `Successfully imported ${formattedGallery.length} showcase photos into your portfolio gallery!`
+      message: `Successfully imported ${formattedGallery.length} showcase photos into your portfolio gallery!`,
     };
   } catch (error: any) {
     console.error("Error importing gallery:", error);
@@ -715,31 +801,35 @@ export async function importScrapedGalleryAction(gallery: Array<any>) {
  */
 export async function importScrapedFaqsAction(faqs: Array<any>) {
   try {
-    const db = await getDb();
-    const session = await getCurrentUserSession();
-    const userObjId = session?.userId ? safeObjectId(session.userId) : null;
-
-    let filter: any = userObjId ? { userId: userObjId } : (session?.slug ? { slug: session.slug } : { email: session?.email });
-    if (!filter) return { success: false, error: "Unauthorized" };
+    const resolved = await resolveTargetPortfolioForSession();
+    if (!resolved) return { success: false, error: "Unauthorized" };
 
     const formattedFaqs: PortfolioFAQ[] = (faqs || [])
-      .filter(f => Boolean(f && f.question && f.answer))
+      .filter((f) => Boolean(f && f.question && f.answer))
       .map((f, idx) => ({
         id: `faq-${Date.now()}-${idx}`,
         question: f.question,
-        answer: f.answer
+        answer: f.answer,
       }));
 
-    await db.collection("portfolios").updateOne(
-      filter,
-      {
-        $set: {
-          faqs: formattedFaqs,
-          updatedAt: new Date()
-        }
-      },
-      { upsert: true }
-    );
+    if (resolved.portfolio) {
+      await db.orm.public.Portfolio.where({ id: resolved.portfolio.id }).update({
+        faqs: formattedFaqs as any,
+        updatedAt: new Date(),
+      });
+    } else {
+      const slug = resolved.session.slug || "anvreeality";
+      await db.orm.public.Portfolio.upsert({
+        conflictOn: { slug },
+        create: {
+          slug,
+          userId: resolved.session.userId || null,
+          companyName: resolved.session.storeName || slug,
+          faqs: formattedFaqs as any,
+        },
+        update: { faqs: formattedFaqs as any, updatedAt: new Date() },
+      });
+    }
 
     revalidatePath("/dashboard/portfolio");
     revalidatePath("/dashboard");
@@ -748,7 +838,7 @@ export async function importScrapedFaqsAction(faqs: Array<any>) {
     return {
       success: true,
       count: formattedFaqs.length,
-      message: `Successfully imported ${formattedFaqs.length} FAQs into your portfolio!`
+      message: `Successfully imported ${formattedFaqs.length} FAQs into your portfolio!`,
     };
   } catch (error: any) {
     console.error("Error importing FAQs:", error);
@@ -761,34 +851,43 @@ export async function importScrapedFaqsAction(faqs: Array<any>) {
  */
 export async function importScrapedCompanyProfileAction(companyData: any) {
   try {
-    const db = await getDb();
-    const session = await getCurrentUserSession();
-    const userObjId = session?.userId ? safeObjectId(session.userId) : null;
+    const resolved = await resolveTargetPortfolioForSession();
+    if (!resolved) return { success: false, error: "Unauthorized" };
 
-    let filter: any = userObjId ? { userId: userObjId } : (session?.slug ? { slug: session.slug } : { email: session?.email });
-    if (!filter) return { success: false, error: "Unauthorized" };
+    const updatePayload = pickPortfolioFields({
+      companyName: companyData.name,
+      tagline: companyData.tagline,
+      about: companyData.about,
+      logo: companyData.logo,
+      bannerImage: companyData.bannerImage,
+      businessType: companyData.businessType,
+      yearEstablished: companyData.yearEstablished,
+      teamSize: companyData.teamSize,
+      gstin: companyData.gstin,
+      address: companyData.address,
+      city: companyData.city,
+      phone: companyData.phone,
+      whatsapp: companyData.whatsapp,
+    });
 
-    const updatePayload: any = { updatedAt: new Date() };
-    if (companyData.name) updatePayload.companyName = companyData.name;
-    if (companyData.tagline) updatePayload.tagline = companyData.tagline;
-    if (companyData.about) updatePayload.about = companyData.about;
-    if (companyData.mission) updatePayload.mission = companyData.mission;
-    if (companyData.logo) updatePayload.logo = companyData.logo;
-    if (companyData.bannerImage) updatePayload.bannerImage = companyData.bannerImage;
-    if (companyData.businessType) updatePayload.businessType = companyData.businessType;
-    if (companyData.yearEstablished) updatePayload.yearEstablished = companyData.yearEstablished;
-    if (companyData.teamSize) updatePayload.teamSize = companyData.teamSize;
-    if (companyData.gstin) updatePayload.gstin = companyData.gstin;
-    if (companyData.address) updatePayload.address = companyData.address;
-    if (companyData.city) updatePayload.city = companyData.city;
-    if (companyData.phone) updatePayload.phone = companyData.phone;
-    if (companyData.whatsapp) updatePayload.whatsapp = companyData.whatsapp;
-
-    await db.collection("portfolios").updateOne(
-      filter,
-      { $set: updatePayload },
-      { upsert: true }
-    );
+    if (resolved.portfolio) {
+      await db.orm.public.Portfolio.where({ id: resolved.portfolio.id }).update({
+        ...updatePayload,
+        updatedAt: new Date(),
+      } as any);
+    } else {
+      const slug = resolved.session.slug || "anvreeality";
+      await db.orm.public.Portfolio.upsert({
+        conflictOn: { slug },
+        create: {
+          slug,
+          userId: resolved.session.userId || null,
+          companyName: updatePayload.companyName || resolved.session.storeName || slug,
+          ...updatePayload,
+        } as any,
+        update: { ...updatePayload, updatedAt: new Date() } as any,
+      });
+    }
 
     revalidatePath("/dashboard/portfolio");
     revalidatePath("/dashboard/business");
@@ -797,7 +896,7 @@ export async function importScrapedCompanyProfileAction(companyData: any) {
 
     return {
       success: true,
-      message: `Successfully imported company profile info into your portfolio!`
+      message: `Successfully imported company profile info into your portfolio!`,
     };
   } catch (error: any) {
     console.error("Error importing company profile:", error);

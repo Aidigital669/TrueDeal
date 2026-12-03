@@ -1,12 +1,13 @@
-import { getDb } from "./mongodb";
-import { ObjectId } from "mongodb";
+import { db } from "@/prisma/db";
+import { and } from "@prisma/orm-postgres/orm-client";
 import { cookies } from "next/headers";
 import { getCurrentUserSession } from "./auth-actions";
 
 export const GUEST_COOKIE_NAME = "truedeal_guest_id";
 
 export interface ChatSessionDoc {
-  _id?: ObjectId;
+  id?: string;
+  _id?: string;
   sessionId: string;
   userId: string;
   title: string;
@@ -14,11 +15,12 @@ export interface ChatSessionDoc {
   updatedAt: Date;
   isPinned?: boolean;
   messageCount: number;
-  lastMessageSnippet?: string;
+  lastMessageSnippet?: string | null;
 }
 
 export interface ChatMessageDoc {
-  _id?: ObjectId;
+  id?: string;
+  _id?: string;
   sessionId: string;
   role: "user" | "assistant" | "system";
   content: string;
@@ -27,7 +29,7 @@ export interface ChatMessageDoc {
     suggestedFollowUps?: string[];
     listings?: any[];
     companyProfile?: any;
-  };
+  } | null;
   createdAt: Date;
 }
 
@@ -35,13 +37,11 @@ export interface ChatMessageDoc {
  * Resolve active User ID or Persistent Guest ID from cookies
  */
 export async function getEffectiveUserId(): Promise<string> {
-  // 1. Check logged in user session
   const user = await getCurrentUserSession();
   if (user && user.userId) {
     return user.userId;
   }
 
-  // 2. Check guest cookie
   const cookieStore = await cookies();
   let guestId = cookieStore.get(GUEST_COOKIE_NAME)?.value;
   if (!guestId) {
@@ -49,9 +49,9 @@ export async function getEffectiveUserId(): Promise<string> {
     cookieStore.set(GUEST_COOKIE_NAME, guestId, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 365, // 1 year
+      maxAge: 60 * 60 * 24 * 365,
       path: "/",
-      sameSite: "lax"
+      sameSite: "lax",
     });
   }
   return guestId;
@@ -72,43 +72,51 @@ export function generateChatTitle(query: string): string {
 /**
  * List all chat sessions for the current user/guest
  */
-export async function listUserChatSessions(userId: string, searchQuery?: string): Promise<ChatSessionDoc[]> {
-  const db = await getDb();
-  const filter: any = { userId };
+export async function listUserChatSessions(
+  userId: string,
+  searchQuery?: string
+): Promise<ChatSessionDoc[]> {
+  const baseQuery =
+    searchQuery && searchQuery.trim()
+      ? db.orm.public.ChatSession.where((s) =>
+        and(s.userId.eq(userId), s.title.ilike(`%${searchQuery.trim()}%`))
+      )
+      : db.orm.public.ChatSession.where({ userId });
 
-  if (searchQuery && searchQuery.trim()) {
-    filter.title = { $regex: searchQuery.trim(), $options: "i" };
-  }
-
-  const sessions = await db
-    .collection<ChatSessionDoc>("chat_sessions")
-    .find(filter)
-    .sort({ isPinned: -1, updatedAt: -1 })
+  const sessions = await baseQuery
+    .orderBy((s) => s.updatedAt.desc())
     .limit(100)
-    .toArray();
+    .all();
 
-  return sessions;
+  sessions.sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
+
+  return sessions.map((s) => ({
+    ...s,
+    _id: s.id,
+  }));
 }
 
 /**
  * Get or create a chat session
  */
-export async function getOrCreateChatSession(sessionId: string | undefined, userId: string, initialPrompt?: string): Promise<ChatSessionDoc> {
-  const db = await getDb();
-  const sessionsCol = db.collection<ChatSessionDoc>("chat_sessions");
-
+export async function getOrCreateChatSession(
+  sessionId: string | undefined,
+  userId: string,
+  initialPrompt?: string
+): Promise<ChatSessionDoc> {
   if (sessionId) {
-    const existing = await sessionsCol.findOne({ sessionId, userId });
+    const existing = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
     if (existing) {
-      return existing;
+      return { ...existing, _id: existing.id };
     }
   }
 
-  const newSessionId = sessionId || `session_${Math.random().toString(36).substring(2, 10)}_${Date.now()}`;
+  const newSessionId =
+    sessionId || `session_${Math.random().toString(36).substring(2, 10)}_${Date.now()}`;
   const title = generateChatTitle(initialPrompt || "New Conversation");
   const now = new Date();
 
-  const newSession: ChatSessionDoc = {
+  const created = await db.orm.public.ChatSession.create({
     sessionId: newSessionId,
     userId,
     title,
@@ -116,29 +124,32 @@ export async function getOrCreateChatSession(sessionId: string | undefined, user
     updatedAt: now,
     isPinned: false,
     messageCount: 0,
-    lastMessageSnippet: ""
-  };
+    lastMessageSnippet: "",
+  });
 
-  await sessionsCol.insertOne(newSession);
-  return newSession;
+  return { ...created, _id: created.id };
 }
 
 /**
  * Fetch messages for a specific session
  */
-export async function getSessionMessages(sessionId: string, userId: string): Promise<ChatMessageDoc[]> {
-  const db = await getDb();
-  // Verify session ownership
-  const session = await db.collection<ChatSessionDoc>("chat_sessions").findOne({ sessionId, userId });
+export async function getSessionMessages(
+  sessionId: string,
+  userId: string
+): Promise<ChatMessageDoc[]> {
+  const session = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
   if (!session) return [];
 
-  const messages = await db
-    .collection<ChatMessageDoc>("chat_messages")
-    .find({ sessionId })
-    .sort({ createdAt: 1 })
-    .toArray();
+  const messages = await db.orm.public.ChatMessage.where({ sessionId })
+    .orderBy((m) => m.createdAt.asc())
+    .all();
 
-  return messages;
+  return messages.map((m) => ({
+    ...m,
+    _id: m.id,
+    role: m.role as "user" | "assistant" | "system",
+    metadata: (m.metadata as ChatMessageDoc["metadata"]) ?? undefined,
+  }));
 }
 
 /**
@@ -151,73 +162,79 @@ export async function saveChatMessage(
   content: string,
   metadata?: ChatMessageDoc["metadata"]
 ): Promise<ChatMessageDoc> {
-  const db = await getDb();
   const now = new Date();
 
-  const msgDoc: ChatMessageDoc = {
+  const created = await db.orm.public.ChatMessage.create({
     sessionId,
     role,
     content,
-    metadata,
-    createdAt: now
-  };
+    metadata: metadata ?? null,
+    createdAt: now,
+  });
 
-  await db.collection<ChatMessageDoc>("chat_messages").insertOne(msgDoc);
-
-  // Update session doc
   const snippet = content.length > 80 ? content.slice(0, 80) + "..." : content;
-  await db.collection<ChatSessionDoc>("chat_sessions").updateOne(
-    { sessionId, userId },
-    {
-      $set: {
-        updatedAt: now,
-        lastMessageSnippet: snippet
-      },
-      $inc: { messageCount: 1 }
-    }
-  );
+  const session = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
+  if (session) {
+    await db.orm.public.ChatSession.where({ sessionId, userId }).update({
+      updatedAt: now,
+      lastMessageSnippet: snippet,
+      messageCount: (session.messageCount || 0) + 1,
+    });
+  }
 
-  return msgDoc;
+  return {
+    ...created,
+    _id: created.id,
+    role: created.role as "user" | "assistant" | "system",
+    metadata: (created.metadata as ChatMessageDoc["metadata"]) ?? undefined,
+  };
 }
 
 /**
  * Rename session title
  */
-export async function renameChatSession(sessionId: string, userId: string, newTitle: string): Promise<boolean> {
-  const db = await getDb();
-  const res = await db.collection<ChatSessionDoc>("chat_sessions").updateOne(
-    { sessionId, userId },
-    { $set: { title: newTitle.trim(), updatedAt: new Date() } }
-  );
-  return res.modifiedCount > 0;
+export async function renameChatSession(
+  sessionId: string,
+  userId: string,
+  newTitle: string
+): Promise<boolean> {
+  const updated = await db.orm.public.ChatSession.where({ sessionId, userId }).update({
+    title: newTitle.trim(),
+    updatedAt: new Date(),
+  });
+  return updated !== null;
 }
 
 /**
  * Toggle pin status of session
  */
-export async function togglePinChatSession(sessionId: string, userId: string, isPinned?: boolean): Promise<boolean> {
-  const db = await getDb();
-  const session = await db.collection<ChatSessionDoc>("chat_sessions").findOne({ sessionId, userId });
+export async function togglePinChatSession(
+  sessionId: string,
+  userId: string,
+  isPinned?: boolean
+): Promise<boolean> {
+  const session = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
   if (!session) return false;
 
   const newPinned = typeof isPinned === "boolean" ? isPinned : !session.isPinned;
-  const res = await db.collection<ChatSessionDoc>("chat_sessions").updateOne(
-    { sessionId, userId },
-    { $set: { isPinned: newPinned } }
-  );
-  return res.modifiedCount > 0;
+  const updated = await db.orm.public.ChatSession.where({ sessionId, userId }).update({
+    isPinned: newPinned,
+  });
+  return updated !== null;
 }
 
 /**
  * Delete a single session and all its messages
  */
-export async function deleteChatSession(sessionId: string, userId: string): Promise<boolean> {
-  const db = await getDb();
-  const session = await db.collection<ChatSessionDoc>("chat_sessions").findOne({ sessionId, userId });
+export async function deleteChatSession(
+  sessionId: string,
+  userId: string
+): Promise<boolean> {
+  const session = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
   if (!session) return false;
 
-  await db.collection("chat_messages").deleteMany({ sessionId });
-  await db.collection("chat_sessions").deleteOne({ sessionId, userId });
+  await db.orm.public.ChatMessage.where({ sessionId }).deleteAll();
+  await db.orm.public.ChatSession.where({ sessionId, userId }).delete();
   return true;
 }
 
@@ -225,13 +242,12 @@ export async function deleteChatSession(sessionId: string, userId: string): Prom
  * Clear all chat history for a user
  */
 export async function clearAllUserChatSessions(userId: string): Promise<number> {
-  const db = await getDb();
-  const sessions = await db.collection<ChatSessionDoc>("chat_sessions").find({ userId }).toArray();
-  const sessionIds = sessions.map(s => s.sessionId);
+  const sessions = await db.orm.public.ChatSession.where({ userId }).all();
+  const sessionIds = sessions.map((s) => s.sessionId);
 
   if (sessionIds.length > 0) {
-    await db.collection("chat_messages").deleteMany({ sessionId: { $in: sessionIds } });
+    await db.orm.public.ChatMessage.where((m) => m.sessionId.in(sessionIds)).deleteAll();
   }
-  const res = await db.collection("chat_sessions").deleteMany({ userId });
-  return res.deletedCount;
+  const deletedCount = await db.orm.public.ChatSession.where({ userId }).deleteAndCount();
+  return deletedCount;
 }

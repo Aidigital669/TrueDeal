@@ -30,7 +30,7 @@ export interface ImageEnhancerResponse {
  * Resolves the Python executable path across platforms
  */
 function resolvePythonBinary(): string {
-  if (process.env.PYTHON_PATH && fs.existsSync(process.env.PYTHON_PATH)) {
+  if (process.env.PYTHON_PATH && fs.existsSync(/*turbopackIgnore: true*/ process.env.PYTHON_PATH)) {
     return process.env.PYTHON_PATH;
   }
 
@@ -43,7 +43,7 @@ function resolvePythonBinary(): string {
   ];
 
   for (const candidate of windowsCandidates) {
-    if (fs.existsSync(candidate)) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ candidate)) {
       return candidate;
     }
   }
@@ -80,9 +80,9 @@ export async function runPythonImageEnhancer(
     let resolved = false;
 
     const child = spawn(
-      pythonBin,
+      /*turbopackIgnore: true*/ pythonBin,
       [
-        scriptPath,
+        /*turbopackIgnore: true*/ scriptPath,
         "--root", projectRoot,
         "--min-res", minRes.toString()
       ],

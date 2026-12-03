@@ -54,3 +54,5 @@ console.error*
 /true-deal/
 .prisma-composer/
 .alchemy/
+/prisma/mongodb-backup.json
+.prisma/

@@ -2,6 +2,16 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingExcludes: {
+    "*": [
+      "./scratch/**",
+      "./scraper/**",
+      "./migrations/**",
+      "./prisma/mongodb-backup.json",
+      "./test_*.ts",
+      "./wipe_atlas.cjs",
+    ],
+  },
   serverExternalPackages: [
     "mongodb",
     "@crawlee/cheerio",
@@ -9,7 +19,8 @@ const nextConfig: NextConfig = {
     "crawlee",
     "@napi-rs/canvas",
     "pdf-parse",
-    "pdfjs-dist"
+    "pdfjs-dist",
+    "pg"
   ],
   images: {
     remotePatterns: [

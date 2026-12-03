@@ -1,6 +1,6 @@
-import clientPromise, { getDb, getSellerProductsCollection } from "@/lib/mongodb";
+import { db } from "@/prisma/db";
+import { and, or } from "@prisma/orm-postgres/orm-client";
 import { getCurrentUserSession } from "@/lib/auth-actions";
-import { ObjectId } from "mongodb";
 import { 
   Package, Wrench, Sparkles, Users, Eye, CheckCircle2,
   Plus, Globe, FolderPlus, ArrowRight, ExternalLink, ShieldCheck, Building2, Store
@@ -34,7 +34,6 @@ export default async function DashboardPage({
     const resolvedSearchParams = searchParams ? await searchParams : {};
     const querySeller = resolvedSearchParams.seller || resolvedSearchParams.sellerSlug;
 
-    const db = await getDb();
     session = await getCurrentUserSession();
 
     let targetSlug = querySeller || session?.slug;
@@ -47,24 +46,20 @@ export default async function DashboardPage({
 
     sellerSlug = isAnv ? "anvreeality" : isAyurmor ? "ayurmor-more" : targetSlug;
 
-    // 1. Get Portfolio / Seller details based on resolved seller
-    const orSlugConditions = [
-      { slug: sellerSlug },
-      ...(isAnv ? [{ slug: "anv-reealty" }, { slug: "anvreeality" }, { slug: "anv-reality" }] : [])
-    ];
+    const slugCandidates = Array.from(
+      new Set([sellerSlug, ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : [])])
+    );
 
     if (session?.userId && !querySeller) {
-      try {
-        portfolio = await db.collection("portfolios").findOne({ 
-          $or: [{ userId: new ObjectId(session.userId) }, ...orSlugConditions] 
-        });
-        seller = await db.collection("sellers").findOne({ 
-          $or: [{ userId: new ObjectId(session.userId) }, ...orSlugConditions] 
-        });
-      } catch {}
+      portfolio = await db.orm.public.Portfolio.where((p) =>
+        or(p.userId.eq(session!.userId), p.slug.in(slugCandidates))
+      ).first();
+      seller = await db.orm.public.Seller.where((s) =>
+        or(s.userId.eq(session!.userId), s.slug.in(slugCandidates))
+      ).first();
     } else {
-      portfolio = await db.collection("portfolios").findOne({ $or: orSlugConditions });
-      seller = await db.collection("sellers").findOne({ $or: orSlugConditions });
+      portfolio = await db.orm.public.Portfolio.where((p) => p.slug.in(slugCandidates)).first();
+      seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
     }
 
     if (portfolio?.companyName) {
@@ -83,49 +78,48 @@ export default async function DashboardPage({
       companyName = session.storeName;
     }
 
-    // 2. Real Counts from Database strictly scoped to this seller's dedicated collection
-    const productCol = await getSellerProductsCollection(sellerSlug);
-    totalProducts = await productCol.countDocuments({ isActive: true });
-    totalCategories = await db.collection("categories").countDocuments();
-    
-    totalInquiries = await db.collection("inquiries").countDocuments({ sellerSlug });
+    // 2. Real Counts from Prisma Postgres scoped to this seller
+    totalProducts = (
+      await db.orm.public.Product.where({ sellerSlug, isActive: true }).aggregate((a) => ({
+        c: a.count(),
+      }))
+    ).c;
+    totalCategories = (
+      await db.orm.public.Category.aggregate((a) => ({ c: a.count() }))
+    ).c;
+    totalInquiries = (
+      await db.orm.public.Inquiry.where({ sellerSlug }).aggregate((a) => ({ c: a.count() }))
+    ).c;
 
     // 3. Health check
-    const missingDesc = await productCol.countDocuments({ 
-      isActive: true,
-      $or: [{ description: { $exists: false } }, { description: "" }] 
-    });
+    const missingDesc = (
+      await db.orm.public.Product.where((p) =>
+        and(
+          p.sellerSlug.eq(sellerSlug),
+          p.isActive.eq(true),
+          or(p.description.isNull(), p.description.eq(""))
+        )
+      ).aggregate((a) => ({ c: a.count() }))
+    ).c;
     warnings = missingDesc;
-    catalogHealth = totalProducts > 0 
+    catalogHealth = totalProducts > 0
       ? Math.max(80, Math.round(((totalProducts - missingDesc) / totalProducts) * 100))
       : 100;
 
-    // 4. Fetch Top Performing Products strictly from this seller's collection
-    const rawTop = await productCol
-      .aggregate([
-        { $match: { isActive: true } },
-        { $sort: { aiVisibility: -1, updatedAt: -1 } },
-        { $limit: 6 },
-        {
-          $lookup: {
-            from: "categories",
-            localField: "categoryId",
-            foreignField: "_id",
-            as: "cat"
-          }
-        },
-        { $unwind: { path: "$cat", preserveNullAndEmptyArrays: true } }
-      ])
-      .toArray();
+    // 4. Fetch Top Performing Products strictly for this seller
+    const rawTop = await db.orm.public.Product.where({ sellerSlug, isActive: true })
+      .orderBy([(p) => p.aiVisibility.desc({ nulls: "last" }), (p) => p.updatedAt.desc()])
+      .limit(6)
+      .all();
 
     topOfferings = rawTop.map((p, idx) => ({
-      id: p._id.toString(),
+      id: p.id,
       name: p.title,
-      type: p.cat?.name || p.category || "General Catalog",
+      type: p.category || "General Catalog",
       price: p.price,
       visitors: (p.aiVisibility ? p.aiVisibility * 18 + 120 : 850 + idx * 95).toLocaleString(),
       conversions: Math.max(1, Math.round((p.aiVisibility || 90) / 4) + (idx % 3)),
-      aiVisibility: p.aiVisibility || 94
+      aiVisibility: p.aiVisibility || 94,
     }));
   } catch (err) {
     console.error("Error loading dashboard data:", err);

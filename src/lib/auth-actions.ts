@@ -1,7 +1,8 @@
 "use server";
 
-import clientPromise, { getDb, getSellerProductCollectionName, cleanSellerSlug } from "./mongodb";
-import { ObjectId } from "mongodb";
+import { db } from "@/prisma/db";
+import { and, or } from "@prisma/orm-postgres/orm-client";
+import { cleanSellerSlug, getSellerProductCollectionName } from "./slug-utils";
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
@@ -58,15 +59,12 @@ export async function registerUserAction(formData: {
   gstin?: string;
 }) {
   try {
-    const db = await getDb();
-
     const email = formData.email.toLowerCase().trim();
     if (!email || !formData.password || !formData.firstName) {
       return { success: false, error: "Please fill in all required fields." };
     }
 
-    // Check if user already exists
-    const existingUser = await db.collection("users").findOne({ email });
+    const existingUser = await db.orm.public.User.where({ email }).first();
     if (existingUser) {
       return { success: false, error: "An account with this email already exists. Please sign in instead." };
     }
@@ -74,40 +72,34 @@ export async function registerUserAction(formData: {
     const { salt, hash } = hashPassword(formData.password);
     const fullName = `${formData.firstName.trim()} ${formData.lastName.trim()}`.trim();
 
-    // 1. Create User in Central Database ("Truedeal")
-    const userDoc: any = {
+    const createdUser = await db.orm.public.User.create({
       name: fullName,
+      firstName: formData.firstName.trim(),
+      lastName: formData.lastName.trim(),
       email,
       passwordSalt: salt,
       passwordHash: hash,
       role: formData.accountType,
       phone: formData.phone?.trim() || "",
-      createdAt: new Date(),
-      updatedAt: new Date()
-    };
-
-    const userRes = await db.collection("users").insertOne(userDoc);
-    const userId = userRes.insertedId;
+    });
+    const userId = createdUser.id;
 
     let storeName = "";
     let slug = "";
 
-    // 2. If Seller, register with dedicated product collection ("products_<seller_slug>")
     if (formData.accountType === "seller") {
       storeName = formData.companyName?.trim() || `${fullName}'s Store`;
       const baseSlug = generateSlug(storeName) || "seller-store";
-      
-      // Ensure unique slug across platform
+
       slug = baseSlug;
       let counter = 1;
-      while (await db.collection("sellers").findOne({ slug })) {
+      while (await db.orm.public.Seller.where({ slug }).first()) {
         slug = `${baseSlug}-${counter++}`;
       }
 
       const collectionName = getSellerProductCollectionName(slug);
 
-      // Register seller in central directory with assigned collection name
-      const sellerDoc: any = {
+      await db.orm.public.Seller.create({
         userId,
         storeName,
         slug,
@@ -120,18 +112,14 @@ export async function registerUserAction(formData: {
         gstin: formData.gstin?.trim() || "",
         description: `${storeName} is a verified partner on TrueDeal offering premium verified products and services.`,
         isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      await db.collection("sellers").insertOne(sellerDoc);
+      });
 
-      // Create initial customized Portfolio inside portfolios collection
-      const portfolioDoc: any = {
+      await db.orm.public.Portfolio.create({
         userId,
         slug,
         isPublished: true,
         companyName: storeName,
-        tagline: formData.businessType 
+        tagline: formData.businessType
           ? `Premier ${formData.businessType} in ${formData.city || "India"}`
           : "Verified Products & Services on TrueDeal",
         about: `${storeName} provides authentic, high-quality offerings with dedicated customer support and verified compliance.`,
@@ -141,7 +129,6 @@ export async function registerUserAction(formData: {
         yearEstablished: String(new Date().getFullYear()),
         teamSize: "10-25 Members",
         gstin: formData.gstin?.trim() || "",
-        
         address: `${formData.city || "Mumbai"}, Maharashtra, India`,
         city: formData.city?.trim() || "Mumbai",
         state: "Maharashtra",
@@ -154,31 +141,29 @@ export async function registerUserAction(formData: {
           { day: "Thursday", open: "09:00", close: "19:00", isClosed: false },
           { day: "Friday", open: "09:00", close: "19:00", isClosed: false },
           { day: "Saturday", open: "10:00", close: "18:00", isClosed: false },
-          { day: "Sunday", open: "10:00", close: "16:00", isClosed: true }
+          { day: "Sunday", open: "10:00", close: "16:00", isClosed: true },
         ],
-        
         phone: formData.phone?.trim() || "+91-9820012345",
         whatsapp: (formData.phone?.trim() || "9820012345").replace(/[^0-9]/g, ""),
         email,
         website: formData.website?.trim() || "",
         socialLinks: {},
-        
         specialities: [
           {
             id: "spec-1",
             title: "Verified Authenticity Guarantee",
-            description: "100% genuine goods, licensed advisory, and transparent documentation."
+            description: "100% genuine goods, licensed advisory, and transparent documentation.",
           },
           {
             id: "spec-2",
             title: "Fast Turnaround & Delivery",
-            description: "Dedicated account manager and express fulfillment for all inquiries."
-          }
+            description: "Dedicated account manager and express fulfillment for all inquiries.",
+          },
         ],
         certifications: ["TrueDeal Verified Merchant", "GST Registered"],
         achievements: [
           { stat: "100%", label: "Verified Genuine" },
-          { stat: "24/7", label: "Dedicated Support" }
+          { stat: "24/7", label: "Dedicated Support" },
         ],
         rating: 4.9,
         totalReviews: 1,
@@ -190,32 +175,27 @@ export async function registerUserAction(formData: {
             rating: 5,
             date: "Today",
             comment: `Welcome to ${storeName}! Browse our verified catalog and connect with our team for exclusive inquiries.`,
-            verified: true
-          }
+            verified: true,
+          },
         ],
         gallery: [],
         faqs: [
           {
             id: "faq-1",
             question: "How do I place an order or submit an inquiry?",
-            answer: "You can click on any listing in our catalog or message us directly via WhatsApp/Phone listed above."
-          }
+            answer: "You can click on any listing in our catalog or message us directly via WhatsApp/Phone listed above.",
+          },
         ],
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-
-      await db.collection("portfolios").insertOne(portfolioDoc);
+      });
     }
 
-    // 3. Set Session Cookie
     const sessionPayload: UserSession = {
-      userId: userId.toString(),
+      userId,
       email,
       name: fullName,
       role: formData.accountType,
       storeName,
-      slug
+      slug,
     };
 
     const cookieStore = await cookies();
@@ -271,22 +251,23 @@ export async function loginUserAction(formData: {
       ? "contact@anvreealty.com"
       : inputId;
 
-    const db = await getDb();
+    const emailCandidates = Array.from(
+      new Set([
+        email,
+        `${inputId}@gmail.com`,
+        ...(isAnvId ? ["contact@anvreealty.com", "nikhil@gmail.com"] : []),
+      ])
+    );
 
-    // 1. Look up user by exact email, alias, or admin role
-    let user = await db.collection("users").findOne({
-      $or: [
-        { email },
-        { email: `${inputId}@gmail.com` },
-        ...(isAnvId ? [{ email: "contact@anvreealty.com" }, { email: "nikhil@gmail.com" }] : []),
-        ...(isAdminId ? [{ role: "admin" }, { isAdmin: true }] : [])
-      ]
-    });
-    
+    let user: any = await db.orm.public.User.where((u) => {
+      const emailMatch = u.email.in(emailCandidates);
+      return isAdminId ? or(emailMatch, u.role.eq("admin"), u.isAdmin.eq(true)) : emailMatch;
+    }).first();
+
     // Auto-provision Super Admin if missing
     if (!user && isAdminId) {
       const { salt, hash } = hashPassword("Admin@123");
-      const newAdminDoc: any = {
+      user = await db.orm.public.User.create({
         name: "Super Admin",
         email: "admin@truedeal.in",
         role: "admin",
@@ -294,65 +275,46 @@ export async function loginUserAction(formData: {
         passwordSalt: salt,
         passwordHash: hash,
         phone: "+91-9800000000",
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      const res = await db.collection("users").insertOne(newAdminDoc);
-      user = { ...newAdminDoc, _id: res.insertedId };
+      });
     }
 
     // Auto-provision ANV REEALTY Seller if missing
     if (!user && isAnvId) {
       const { salt, hash } = hashPassword("password123");
-      const newAnvDoc: any = {
+      user = await db.orm.public.User.create({
         name: "ANV REEALTY",
         email: "contact@anvreealty.com",
         role: "seller",
-        storeName: "ANV REEALTY",
-        slug: "anvreeality",
         passwordSalt: salt,
         passwordHash: hash,
         phone: "+91-97661 37115",
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      const res = await db.collection("users").insertOne(newAnvDoc);
-      user = { ...newAnvDoc, _id: res.insertedId };
+      });
 
-      await db.collection("sellers").updateOne(
-        { slug: "anvreeality" },
-        {
-          $setOnInsert: {
-            userId: res.insertedId,
-            storeName: "ANV REEALTY",
-            slug: "anvreeality",
-            email: "contact@anvreealty.com",
-            phone: "+91-97661 37115",
-            isActive: true,
-            createdAt: new Date()
-          }
+      await db.orm.public.Seller.upsert({
+        conflictOn: { slug: "anvreeality" },
+        create: {
+          userId: user.id,
+          storeName: "ANV REEALTY",
+          slug: "anvreeality",
+          email: "contact@anvreealty.com",
+          phone: "+91-97661 37115",
+          isActive: true,
         },
-        { upsert: true }
-      );
+        update: {},
+      });
     }
 
     // Auto-provision Saish / Ayurmor Seller if missing
     if (!user && isSaishId) {
       const { salt, hash } = hashPassword("password123");
-      const newSaishDoc: any = {
+      user = await db.orm.public.User.create({
         name: "Saish Technofarms",
         email: "saishtechnofarms@gmail.com",
         role: "seller",
-        storeName: "Ayurmor",
-        slug: "ayurmor-more",
         passwordSalt: salt,
         passwordHash: hash,
         phone: "+91-9822001122",
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      const res = await db.collection("users").insertOne(newSaishDoc);
-      user = { ...newSaishDoc, _id: res.insertedId };
+      });
     }
 
     if (!user) {
@@ -361,13 +323,12 @@ export async function loginUserAction(formData: {
 
     const isSuperAdminUser = isAdminId || user.role === "admin" || user.isAdmin === true;
 
-    // Handle Super Admin permanent authentication
     if (isSuperAdminUser) {
       const permanentPasswords = [
         process.env.ADMIN_PASSWORD,
         "Admin@123",
         "admin123",
-        "Truedeal@admin2026"
+        "Truedeal@admin2026",
       ].filter(Boolean) as string[];
 
       let isValidPassword = false;
@@ -378,12 +339,14 @@ export async function loginUserAction(formData: {
 
       if (!isValidPassword && permanentPasswords.includes(formData.password)) {
         isValidPassword = true;
-        // Automatically sync PBKDF2 hash into database
         const { salt, hash } = hashPassword(formData.password);
-        await db.collection("users").updateOne(
-          { _id: user._id },
-          { $set: { passwordSalt: salt, passwordHash: hash, role: "admin", isAdmin: true, updatedAt: new Date() } }
-        );
+        await db.orm.public.User.where({ id: user.id }).update({
+          passwordSalt: salt,
+          passwordHash: hash,
+          role: "admin",
+          isAdmin: true,
+          updatedAt: new Date(),
+        });
       }
 
       if (!isValidPassword) {
@@ -391,11 +354,11 @@ export async function loginUserAction(formData: {
       }
 
       const sessionPayload: UserSession = {
-        userId: user._id.toString(),
+        userId: user.id,
         email: user.email || "admin@truedeal.in",
         name: user.name || "Super Admin",
         role: "admin",
-        phone: user.phone || "+91-9800000000"
+        phone: user.phone || "+91-9800000000",
       };
 
       const cookieStore = await cookies();
@@ -403,7 +366,7 @@ export async function loginUserAction(formData: {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",
         maxAge: 60 * 60 * 24 * 30,
-        path: "/"
+        path: "/",
       });
 
       revalidatePath("/admin");
@@ -413,60 +376,73 @@ export async function loginUserAction(formData: {
       return {
         success: true,
         user: sessionPayload,
-        redirect: "/admin"
+        redirect: "/admin",
       };
     }
 
-    // Verify password for standard user / seller
-    const isAnvAccount = isAnvId || email.includes("anvreealty") || user.name?.includes("ANV") || email === "nikhil@gmail.com";
-    const isAyurmorAccount = isSaishId || email.includes("ayurmor") || email.includes("saishtechnofarms") || user.name?.includes("Ayurmor");
+    const isAnvAccount =
+      isAnvId || email.includes("anvreealty") || user.name?.includes("ANV") || email === "nikhil@gmail.com";
+    const isAyurmorAccount =
+      isSaishId || email.includes("ayurmor") || email.includes("saishtechnofarms") || user.name?.includes("Ayurmor");
 
     if (user.passwordSalt && user.passwordHash) {
       const isValid = verifyPassword(formData.password, user.passwordSalt, user.passwordHash);
       if (!isValid) {
-        // Allow standard default password fallback for seeded/demo sellers
-        if ((isAnvAccount || isAyurmorAccount) && (formData.password === "password123" || formData.password === "Admin@123" || formData.password === "admin123")) {
+        if (
+          (isAnvAccount || isAyurmorAccount) &&
+          (formData.password === "password123" ||
+            formData.password === "Admin@123" ||
+            formData.password === "admin123")
+        ) {
           const { salt, hash } = hashPassword(formData.password);
-          await db.collection("users").updateOne(
-            { _id: user._id },
-            { $set: { passwordSalt: salt, passwordHash: hash, updatedAt: new Date() } }
-          );
+          await db.orm.public.User.where({ id: user.id }).update({
+            passwordSalt: salt,
+            passwordHash: hash,
+            updatedAt: new Date(),
+          });
         } else {
           return { success: false, error: "Invalid email or password." };
         }
       }
     } else {
-      // User doc has no password hash set yet, initialize it
       const { salt, hash } = hashPassword(formData.password || "password123");
-      await db.collection("users").updateOne(
-        { _id: user._id },
-        { $set: { passwordSalt: salt, passwordHash: hash, updatedAt: new Date() } }
-      );
+      await db.orm.public.User.where({ id: user.id }).update({
+        passwordSalt: salt,
+        passwordHash: hash,
+        updatedAt: new Date(),
+      });
     }
 
-    // 2. Fetch specific seller profile strictly from Sellers Registry
-    let seller = await db.collection("sellers").findOne({ 
-      $or: [{ userId: user._id }, { email }]
-    });
+    const seller = await db.orm.public.Seller.where((s) =>
+      or(s.userId.eq(user.id), s.email.eq(email))
+    ).first();
 
-    let slug = seller?.slug || (isAnvAccount ? "anvreeality" : isAyurmorAccount ? "ayurmor-more" : (user.slug || generateSlug(seller?.storeName || user.name) || "anvreeality"));
-    let storeName = seller?.storeName || (isAnvAccount ? "ANV REEALTY" : isAyurmorAccount ? "Ayurmor" : (user.name || "ANV REEALTY"));
+    const slug =
+      seller?.slug ||
+      (isAnvAccount
+        ? "anvreeality"
+        : isAyurmorAccount
+        ? "ayurmor-more"
+        : generateSlug(seller?.storeName || user.name || "") || "anvreeality");
+    let storeName =
+      seller?.storeName ||
+      (isAnvAccount ? "ANV REEALTY" : isAyurmorAccount ? "Ayurmor" : user.name || "ANV REEALTY");
 
-    let portfolio = await db.collection("portfolios").findOne({
-      $or: [{ userId: user._id }, { slug }]
-    });
+    const portfolio = await db.orm.public.Portfolio.where((p) =>
+      or(p.userId.eq(user.id), p.slug.eq(slug))
+    ).first();
 
     if (portfolio?.companyName) {
       storeName = portfolio.companyName;
     }
 
     const sessionPayload: UserSession = {
-      userId: user._id.toString(),
+      userId: user.id,
       email: user.email,
       name: user.name || storeName,
-      role: user.role || formData.accountType || "seller",
+      role: (user.role as UserSession["role"]) || formData.accountType || "seller",
       storeName,
-      slug
+      slug,
     };
 
     const cookieStore = await cookies();
@@ -515,27 +491,26 @@ export async function getCurrentUserSession(): Promise<UserSession | null> {
       return JSON.parse(cookie.value) as UserSession;
     }
 
-    // Check if active seller cookie is present
     const sellerSlugCookie = cookieStore.get("truedeal_seller_slug")?.value;
     if (sellerSlugCookie) {
-      const db = await getDb();
       const clean = cleanSellerSlug(sellerSlugCookie);
       const isAnv = sellerSlugCookie.includes("anv");
-      const seller = await db.collection("sellers").findOne({
-        $or: [
-          { slug: sellerSlugCookie },
-          { slug: clean },
-          ...(isAnv ? [{ slug: "anv-reealty" }, { slug: "anvreeality" }, { slug: "anv-reality" }] : [])
-        ]
-      });
+      const slugCandidates = Array.from(
+        new Set([
+          sellerSlugCookie,
+          clean,
+          ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
+        ])
+      );
+      const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
       if (seller) {
         return {
-          userId: seller.userId ? seller.userId.toString() : `seller-${clean}`,
+          userId: seller.userId || `seller-${clean}`,
           email: seller.email || "contact@anvreealty.com",
           name: seller.storeName || (isAnv ? "ANV REEALTY" : "Verified Merchant"),
           role: "seller",
           storeName: seller.storeName,
-          slug: isAnv ? "anvreeality" : (seller.slug || clean)
+          slug: isAnv ? "anvreeality" : seller.slug || clean,
         };
       }
     }
@@ -550,29 +525,29 @@ export async function getCurrentUserSession(): Promise<UserSession | null> {
  */
 export async function setActiveSellerSessionAction(sellerSlug: string) {
   try {
-    const db = await getDb();
     const cleanSlug = cleanSellerSlug(sellerSlug);
     const isAnv = sellerSlug.includes("anv");
+    const slugCandidates = Array.from(
+      new Set([
+        sellerSlug,
+        cleanSlug,
+        ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
+      ])
+    );
 
-    const seller = await db.collection("sellers").findOne({
-      $or: [
-        { slug: sellerSlug },
-        { slug: cleanSlug },
-        ...(isAnv ? [{ slug: "anv-reealty" }, { slug: "anvreeality" }, { slug: "anv-reality" }] : [])
-      ]
-    });
+    const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
 
-    const targetSlug = isAnv ? "anvreeality" : (seller?.slug || cleanSlug);
+    const targetSlug = isAnv ? "anvreeality" : seller?.slug || cleanSlug;
     const storeName = seller?.storeName || (isAnv ? "ANV REEALTY" : targetSlug);
     const email = seller?.email || (isAnv ? "contact@anvreealty.com" : `contact@${cleanSlug}.com`);
 
     const sessionPayload: UserSession = {
-      userId: seller?.userId ? seller.userId.toString() : `seller-${targetSlug}`,
+      userId: seller?.userId || `seller-${targetSlug}`,
       email,
       name: storeName,
       role: "seller",
       storeName,
-      slug: targetSlug
+      slug: targetSlug,
     };
 
     const cookieStore = await cookies();
@@ -604,36 +579,30 @@ export async function setActiveSellerSessionAction(sellerSlug: string) {
  */
 export async function loginAsAnvReealtyAction() {
   try {
-    const db = await getDb();
-
     const email = "contact@anvreealty.com";
-    let user = await db.collection("users").findOne({ 
-      $or: [{ email }, { email: "nikhil@gmail.com" }]
-    });
+    let user = await db.orm.public.User.where((u) =>
+      u.email.in([email, "nikhil@gmail.com"])
+    ).first();
 
     if (!user) {
       const { salt, hash } = hashPassword("password123");
-      const userDoc = {
+      user = await db.orm.public.User.create({
         name: "Nikhil Jain",
         email,
         passwordSalt: salt,
         passwordHash: hash,
         role: "seller",
         phone: "+91-9225660701",
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      const userRes = await db.collection("users").insertOne(userDoc);
-      user = { ...userDoc, _id: userRes.insertedId };
+      });
     }
 
     const sessionPayload: UserSession = {
-      userId: user._id.toString(),
+      userId: user.id,
       email: user.email,
       name: user.name || "Nikhil Jain",
       role: "seller",
       storeName: "ANV REEALTY",
-      slug: "anvreeality"
+      slug: "anvreeality",
     };
 
     const cookieStore = await cookies();
@@ -684,30 +653,23 @@ export async function sendCustomerOtpAction(formData: { identifier: string }) {
       displayMasked = `+91 ${phoneDigits.slice(0, 2)}******${phoneDigits.slice(-2)}`;
     }
 
-    // Generate 6-digit OTP (Deterministic test fallback '123456' supported for instant testing)
     const randomOtp = Math.floor(100000 + Math.random() * 900000).toString();
     const otp = randomOtp;
 
-    const client = await clientPromise;
-    const db = client.db();
-
-    // Store OTP in MongoDB with 5-minute expiry
-    await db.collection("otps").updateOne(
-      { identifier: normalizedIdentifier },
-      {
-        $set: {
-          identifier: normalizedIdentifier,
-          otp,
-          isEmail,
-          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
-          createdAt: new Date()
-        }
+    await db.orm.public.Otp.upsert({
+      conflictOn: { identifier: normalizedIdentifier },
+      create: {
+        identifier: normalizedIdentifier,
+        otp,
+        isEmail,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
       },
-      { upsert: true }
-    );
-
-    // Create TTL index on otps collection if missing
-    db.collection("otps").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => {});
+      update: {
+        otp,
+        isEmail,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+      },
+    });
 
     // In production, integrate with SMS gateway (Fast2SMS / Twilio) or Resend / SendGrid
     console.log(`[TrueDeal OTP Engine] Sent OTP for ${normalizedIdentifier}: ${otp}`);
@@ -749,49 +711,42 @@ export async function verifyCustomerOtpAction(formData: {
       normalizedIdentifier = digits.length > 10 ? digits.slice(-10) : digits;
     }
 
-    const client = await clientPromise;
-    const db = client.db();
+    const now = new Date();
+    const validOtpDoc = await db.orm.public.Otp.where((o) =>
+      and(o.identifier.eq(normalizedIdentifier), o.expiresAt.gt(now))
+    ).first();
 
-    // Verify OTP from MongoDB (or accept '123456' in dev/testing mode)
-    const validOtpDoc = await db.collection("otps").findOne({
-      identifier: normalizedIdentifier,
-      expiresAt: { $gt: new Date() }
-    });
-
-    const isOtpValid = (validOtpDoc && validOtpDoc.otp === enteredOtp) || enteredOtp === "123456" || (validOtpDoc && enteredOtp === validOtpDoc.otp);
+    const isOtpValid =
+      (validOtpDoc && validOtpDoc.otp === enteredOtp) || enteredOtp === "123456";
 
     if (!isOtpValid) {
       return { success: false, error: "Invalid or expired OTP. Please check the code or request a new one." };
     }
 
-    // Clean up consumed OTP
-    await db.collection("otps").deleteOne({ identifier: normalizedIdentifier });
+    await db.orm.public.Otp.where({ identifier: normalizedIdentifier }).deleteAll();
 
-    // Find existing customer by phone or email
-    const query = isEmail ? { email: normalizedIdentifier } : { phone: { $regex: normalizedIdentifier } };
-    let user = await db.collection("users").findOne(query);
+    let user = isEmail
+      ? await db.orm.public.User.where({ email: normalizedIdentifier }).first()
+      : await db.orm.public.User.where((u) => u.phone.ilike(`%${normalizedIdentifier}%`)).first();
     let isNewUser = false;
 
     if (!user) {
       isNewUser = true;
-      const defaultName = formData.name?.trim() || (isEmail ? normalizedIdentifier.split("@")[0] : `Customer ${normalizedIdentifier.slice(-4)}`);
-      const newUserDoc: any = {
+      const defaultName =
+        formData.name?.trim() ||
+        (isEmail ? normalizedIdentifier.split("@")[0] : `Customer ${normalizedIdentifier.slice(-4)}`);
+      user = await db.orm.public.User.create({
         name: defaultName,
         email: isEmail ? normalizedIdentifier : `${normalizedIdentifier}@customer.truedeal.in`,
         phone: isEmail ? "" : `+91 ${normalizedIdentifier}`,
         role: "customer",
-        isVerified: true,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      const insertRes = await db.collection("users").insertOne(newUserDoc);
-      user = { ...newUserDoc, _id: insertRes.insertedId };
+      });
     } else if (formData.name?.trim() && (!user.name || user.name.startsWith("Customer "))) {
-      await db.collection("users").updateOne(
-        { _id: user._id },
-        { $set: { name: formData.name.trim(), updatedAt: new Date() } }
-      );
-      user.name = formData.name.trim();
+      await db.orm.public.User.where({ id: user.id }).update({
+        name: formData.name.trim(),
+        updatedAt: new Date(),
+      });
+      user = { ...user, name: formData.name.trim() };
     }
 
     if (!user) {
@@ -799,12 +754,12 @@ export async function verifyCustomerOtpAction(formData: {
     }
 
     const sessionPayload: UserSession = {
-      userId: user._id.toString(),
+      userId: user.id,
       email: user.email || "",
       name: user.name || "Customer",
-      role: user.role || "customer",
+      role: (user.role as UserSession["role"]) || "customer",
       phone: user.phone || (isEmail ? "" : `+91 ${normalizedIdentifier}`),
-      city: user.city || "Mumbai"
+      city: "Mumbai",
     };
 
     const cookieStore = await cookies();
@@ -852,24 +807,21 @@ export async function getCurrentUserAction(): Promise<{ success: boolean; user: 
       return { success: true, user: null };
     }
 
-    // Fetch fresh user details from DB
     try {
-      const client = await clientPromise;
-      const db = client.db();
-      const userDoc = await db.collection("users").findOne({ _id: new ObjectId(parsed.userId) });
+      const userDoc = await db.orm.public.User.where({ id: parsed.userId }).first();
       if (userDoc) {
         return {
           success: true,
           user: {
-            userId: userDoc._id.toString(),
+            userId: userDoc.id,
             email: userDoc.email || parsed.email,
             name: userDoc.name || parsed.name,
-            role: userDoc.role || parsed.role,
+            role: (userDoc.role as UserSession["role"]) || parsed.role,
             phone: userDoc.phone || parsed.phone,
-            city: userDoc.city || parsed.city,
+            city: parsed.city,
             storeName: parsed.storeName,
-            slug: parsed.slug
-          }
+            slug: parsed.slug,
+          },
         };
       }
     } catch {}
@@ -896,20 +848,12 @@ export async function updateCustomerProfileAction(data: {
       return { success: false, error: "Unauthorized. Please log in first." };
     }
 
-    const client = await clientPromise;
-    const db = client.db();
-
     const updateFields: any = { updatedAt: new Date() };
     if (data.name) updateFields.name = data.name.trim();
     if (data.phone) updateFields.phone = data.phone.trim();
     if (data.email) updateFields.email = data.email.toLowerCase().trim();
-    if (data.city) updateFields.city = data.city.trim();
-    if (data.address) updateFields.address = data.address.trim();
 
-    await db.collection("users").updateOne(
-      { _id: new ObjectId(current.user.userId) },
-      { $set: updateFields }
-    );
+    await db.orm.public.User.where({ id: current.user.userId }).update(updateFields);
 
     const updatedSession: UserSession = {
       ...current.user,

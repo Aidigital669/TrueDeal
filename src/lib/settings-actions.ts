@@ -1,8 +1,7 @@
 "use server";
 
-import clientPromise from "@/lib/mongodb";
+import { db } from "@/prisma/db";
 import { getCurrentUserSession } from "@/lib/auth-actions";
-import { ObjectId } from "mongodb";
 import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
@@ -46,30 +45,20 @@ const DEFAULT_SETTINGS: UserSettingsData = {
   storeName: "My Store",
   security: {
     twoFactorEnabled: false,
-    lastPasswordChange: "Recently updated"
+    lastPasswordChange: "Recently updated",
   },
   billing: {
     plan: "Pro",
     status: "Active",
     billingCycle: "Annual",
     nextBillingDate: "01 Sep 2027",
-    amount: "₹9,999/yr"
+    amount: "₹9,999/yr",
   },
-  apiKeys: []
+  apiKeys: [],
 };
 
 function hashPassword(password: string, salt: string): string {
   return crypto.pbkdf2Sync(password, salt, 1000, 64, "sha512").toString("hex");
-}
-
-function safeObjectId(id?: string): ObjectId | null {
-  if (!id) return null;
-  try {
-    if (ObjectId.isValid(id) && String(new ObjectId(id)) === id) {
-      return new ObjectId(id);
-    }
-  } catch {}
-  return null;
 }
 
 /**
@@ -77,24 +66,25 @@ function safeObjectId(id?: string): ObjectId | null {
  */
 export async function getAccountSettings(): Promise<{ success: boolean; data: UserSettingsData }> {
   try {
-    const client = await clientPromise;
-    const db = client.db();
     const session = await getCurrentUserSession();
 
     let userDoc = null;
     let sellerDoc = null;
-    const userObjId = session?.userId ? safeObjectId(session.userId) : null;
 
-    if (userObjId) {
-      userDoc = await db.collection("users").findOne({ _id: userObjId });
-      sellerDoc = await db.collection("sellers").findOne({ userId: userObjId });
+    if (session?.userId) {
+      userDoc = await db.orm.public.User.where({ id: session.userId }).first();
+      sellerDoc = await db.orm.public.Seller.where({ userId: session.userId }).first();
     }
 
     if (!userDoc && session?.email) {
-      userDoc = await db.collection("users").findOne({ email: session.email.toLowerCase().trim() });
+      userDoc = await db.orm.public.User.where({
+        email: session.email.toLowerCase().trim(),
+      }).first();
     }
     if (!sellerDoc && session?.email) {
-      sellerDoc = await db.collection("sellers").findOne({ email: session.email.toLowerCase().trim() });
+      sellerDoc = await db.orm.public.Seller.where({
+        email: session.email.toLowerCase().trim(),
+      }).first();
     }
 
     const nameParts = (userDoc?.name || sellerDoc?.storeName || session?.name || "Store Owner").split(" ");
@@ -107,14 +97,16 @@ export async function getAccountSettings(): Promise<{ success: boolean; data: Us
       email: userDoc?.email || session?.email || "",
       phone: userDoc?.phone || sellerDoc?.phone || "",
       avatar: userDoc?.avatar || DEFAULT_SETTINGS.avatar,
-      role: userDoc?.role === "seller" ? "Store Owner / Merchant" : (userDoc?.role || "Store Owner"),
+      role: userDoc?.role === "seller" ? "Store Owner / Merchant" : userDoc?.role || "Store Owner",
       storeName: sellerDoc?.storeName || session?.storeName || "My Store",
       security: {
         twoFactorEnabled: Boolean(userDoc?.twoFactorEnabled),
-        lastPasswordChange: userDoc?.updatedAt ? new Date(userDoc.updatedAt).toLocaleDateString("en-IN") : "Recently updated"
+        lastPasswordChange: userDoc?.updatedAt
+          ? new Date(userDoc.updatedAt).toLocaleDateString("en-IN")
+          : "Recently updated",
       },
-      billing: userDoc?.billing || DEFAULT_SETTINGS.billing,
-      apiKeys: userDoc?.apiKeys || DEFAULT_SETTINGS.apiKeys
+      billing: (userDoc?.billing as UserSettingsData["billing"]) || DEFAULT_SETTINGS.billing,
+      apiKeys: (userDoc?.apiKeys as UserSettingsData["apiKeys"]) || DEFAULT_SETTINGS.apiKeys,
     };
 
     return { success: true, data };
@@ -136,72 +128,74 @@ export async function updateProfileSettings(data: {
   storeName?: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const client = await clientPromise;
-    const db = client.db();
     const session = await getCurrentUserSession();
-
     const fullName = `${data.firstName} ${data.lastName}`.trim();
     const cleanEmail = data.email.toLowerCase().trim();
-    const userObjId = session?.userId ? safeObjectId(session.userId) : null;
 
-    const updatePayload: any = {
-      name: fullName,
-      firstName: data.firstName,
-      lastName: data.lastName,
-      email: cleanEmail,
-      phone: data.phone,
-      updatedAt: new Date()
-    };
-    if (data.avatar) {
-      updatePayload.avatar = data.avatar;
+    let user = session?.userId
+      ? await db.orm.public.User.where({ id: session.userId }).first()
+      : null;
+    if (!user && session?.email) {
+      user = await db.orm.public.User.where({ email: session.email.toLowerCase().trim() }).first();
+    }
+    if (!user && cleanEmail) {
+      user = await db.orm.public.User.where({ email: cleanEmail }).first();
     }
 
-    let filter: any = null;
-    if (userObjId) {
-      filter = { _id: userObjId };
-    } else if (session?.email) {
-      filter = { email: session.email.toLowerCase().trim() };
-    } else if (cleanEmail) {
-      filter = { email: cleanEmail };
-    }
-
-    if (!filter) {
+    if (!user && !cleanEmail) {
       return { success: false, error: "Unauthorized session" };
     }
 
-    await db.collection("users").updateOne(filter, { $set: updatePayload }, { upsert: true });
-
-    // Also update seller store strictly for this user
-    if (data.storeName && (userObjId || session?.email)) {
-      const sellerFilter = userObjId ? { userId: userObjId } : { email: session?.email?.toLowerCase().trim() };
-      await db.collection("sellers").updateOne(
-        sellerFilter,
-        {
-          $set: {
-            storeName: data.storeName,
-            phone: data.phone,
-            email: cleanEmail,
-            updatedAt: new Date()
-          }
-        },
-        { upsert: true }
-      );
+    const now = new Date();
+    if (user) {
+      await db.orm.public.User.where({ id: user.id }).update({
+        name: fullName,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        email: cleanEmail,
+        phone: data.phone,
+        ...(data.avatar ? { avatar: data.avatar } : {}),
+        updatedAt: now,
+      });
+    } else {
+      user = await db.orm.public.User.create({
+        name: fullName,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        email: cleanEmail,
+        phone: data.phone,
+        avatar: data.avatar ?? null,
+        updatedAt: now,
+      });
     }
 
-    // Update active cookie
+    if (data.storeName) {
+      const existingSeller = user
+        ? await db.orm.public.Seller.where({ userId: user.id }).first()
+        : await db.orm.public.Seller.where({ email: cleanEmail }).first();
+      if (existingSeller) {
+        await db.orm.public.Seller.where({ id: existingSeller.id }).update({
+          storeName: data.storeName,
+          phone: data.phone,
+          email: cleanEmail,
+          updatedAt: now,
+        });
+      }
+    }
+
     if (session) {
       const cookieStore = await cookies();
       const updatedSession = {
         ...session,
         name: fullName,
         email: cleanEmail,
-        storeName: data.storeName || session.storeName
+        storeName: data.storeName || session.storeName,
       };
       cookieStore.set("truedeal_session", JSON.stringify(updatedSession), {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",
         maxAge: 60 * 60 * 24 * 30,
-        path: "/"
+        path: "/",
       });
     }
 
@@ -219,30 +213,26 @@ export async function updateProfileSettings(data: {
 /**
  * Change Password Action
  */
-export async function changePasswordAction(currentPassword: string, newPassword: string): Promise<{ success: boolean; error?: string }> {
+export async function changePasswordAction(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ success: boolean; error?: string }> {
   try {
-    const client = await clientPromise;
-    const db = client.db();
     const session = await getCurrentUserSession();
 
     if (!newPassword || newPassword.length < 6) {
       return { success: false, error: "New password must be at least 6 characters." };
     }
 
-    let query: any = {};
-    if (session?.userId) {
-      try {
-        query = { _id: new ObjectId(session.userId) };
-      } catch {
-        query = { email: session.email };
-      }
-    } else if (session?.email) {
-      query = { email: session.email };
-    } else {
+    let user = session?.userId
+      ? await db.orm.public.User.where({ id: session.userId }).first()
+      : null;
+    if (!user && session?.email) {
+      user = await db.orm.public.User.where({ email: session.email.toLowerCase().trim() }).first();
+    }
+    if (!session?.userId && !session?.email) {
       return { success: false, error: "Please log in to change password." };
     }
-
-    const user = await db.collection("users").findOne(query);
     if (!user) {
       return { success: false, error: "User account not found." };
     }
@@ -254,20 +244,14 @@ export async function changePasswordAction(currentPassword: string, newPassword:
       }
     }
 
-    // Generate new salt and hash
     const newSalt = crypto.randomBytes(16).toString("hex");
     const newHash = hashPassword(newPassword, newSalt);
 
-    await db.collection("users").updateOne(
-      { _id: user._id },
-      {
-        $set: {
-          passwordSalt: newSalt,
-          passwordHash: newHash,
-          updatedAt: new Date()
-        }
-      }
-    );
+    await db.orm.public.User.where({ id: user.id }).update({
+      passwordSalt: newSalt,
+      passwordHash: newHash,
+      updatedAt: new Date(),
+    });
 
     return { success: true };
   } catch (error: any) {
@@ -279,12 +263,11 @@ export async function changePasswordAction(currentPassword: string, newPassword:
 /**
  * Generate New API Key
  */
-export async function generateApiKey(name: string): Promise<{ success: boolean; apiKey?: any; error?: string }> {
+export async function generateApiKey(
+  name: string
+): Promise<{ success: boolean; apiKey?: any; error?: string }> {
   try {
-    const client = await clientPromise;
-    const db = client.db();
     const session = await getCurrentUserSession();
-
     const rawHex = crypto.randomBytes(20).toString("hex");
     const fullKey = `td_live_${rawHex}`;
     const maskedKey = `td_live_${rawHex.slice(0, 4)}••••••••••••${rawHex.slice(-4)}`;
@@ -294,20 +277,29 @@ export async function generateApiKey(name: string): Promise<{ success: boolean; 
       name: name || "New TrueDeal Webhook Key",
       key: fullKey,
       maskedKey,
-      createdAt: new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }),
-      lastUsed: "Never"
+      createdAt: new Date().toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }),
+      lastUsed: "Never",
     };
 
-    const query = session?.userId ? { _id: new ObjectId(session.userId) } : { email: session?.email || "" };
+    const user = session?.userId
+      ? await db.orm.public.User.where({ id: session.userId }).first()
+      : session?.email
+      ? await db.orm.public.User.where({ email: session.email.toLowerCase().trim() }).first()
+      : null;
 
-    await db.collection("users").updateOne(
-      query,
-      {
-        $push: { apiKeys: newKeyObj } as any,
-        $set: { updatedAt: new Date() }
-      },
-      { upsert: true }
-    );
+    if (!user) {
+      return { success: false, error: "User account not found." };
+    }
+
+    const existingKeys = Array.isArray(user.apiKeys) ? (user.apiKeys as any[]) : [];
+    await db.orm.public.User.where({ id: user.id }).update({
+      apiKeys: [...existingKeys, newKeyObj],
+      updatedAt: new Date(),
+    });
 
     revalidatePath("/dashboard/settings");
     return { success: true, apiKey: newKeyObj };
@@ -322,19 +314,24 @@ export async function generateApiKey(name: string): Promise<{ success: boolean; 
  */
 export async function revokeApiKey(keyId: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const client = await clientPromise;
-    const db = client.db();
     const session = await getCurrentUserSession();
+    const user = session?.userId
+      ? await db.orm.public.User.where({ id: session.userId }).first()
+      : session?.email
+      ? await db.orm.public.User.where({ email: session.email.toLowerCase().trim() }).first()
+      : null;
 
-    const query = session?.userId ? { _id: new ObjectId(session.userId) } : { email: session?.email || "" };
+    if (!user) {
+      return { success: false, error: "User account not found." };
+    }
 
-    await db.collection("users").updateOne(
-      query,
-      {
-        $pull: { apiKeys: { id: keyId } } as any,
-        $set: { updatedAt: new Date() }
-      }
-    );
+    const existingKeys = Array.isArray(user.apiKeys) ? (user.apiKeys as any[]) : [];
+    const filtered = existingKeys.filter((k: any) => k?.id !== keyId);
+
+    await db.orm.public.User.where({ id: user.id }).update({
+      apiKeys: filtered,
+      updatedAt: new Date(),
+    });
 
     revalidatePath("/dashboard/settings");
     return { success: true };

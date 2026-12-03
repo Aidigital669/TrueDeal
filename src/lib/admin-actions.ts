@@ -1,32 +1,14 @@
 "use server";
 
-import clientPromise, { 
-  getDb, 
-  getSellerProductCollectionName, 
-  getAllSellerProductCollectionNames,
-  cleanSellerSlug 
-} from "./mongodb";
-import { ObjectId } from "mongodb";
+import { db } from "@/prisma/db";
+import { and, or } from "@prisma/orm-postgres/orm-client";
+import { cleanSellerSlug, getSellerProductCollectionName } from "./slug-utils";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserSession, UserSession } from "./auth-actions";
 import { getRealVisitorAnalytics } from "./telemetry";
 
 const SESSION_COOKIE_NAME = "truedeal_session";
-
-function safeObjectId(id?: any): ObjectId | null {
-  if (!id) return null;
-  if (id instanceof ObjectId) return id;
-  const str = String(id).trim();
-  if (ObjectId.isValid(str) && (str.length === 24 || str.length === 12)) {
-    try {
-      return new ObjectId(str);
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
 
 /**
  * 1. Admin Verification & Session Authentication Guard
@@ -38,19 +20,14 @@ export async function verifyAdminSession(): Promise<{ isAdmin: boolean; user: Us
       return { isAdmin: false, user: null };
     }
 
-    // Role check
     if (session.role === "admin") {
       return { isAdmin: true, user: session };
     }
 
-    // Or check if user in DB is marked as admin
-    const db = await getDb();
-    const userDoc = await db.collection("users").findOne({
-      $or: [
-        { _id: safeObjectId(session.userId) || undefined },
-        { email: session.email?.toLowerCase().trim() }
-      ].filter(Boolean) as any
-    });
+    const email = session.email?.toLowerCase().trim();
+    const userDoc = await db.orm.public.User.where((u) =>
+      email ? or(u.id.eq(session.userId), u.email.eq(email)) : u.id.eq(session.userId)
+    ).first();
 
     if (userDoc && (userDoc.role === "admin" || userDoc.isAdmin === true)) {
       return { isAdmin: true, user: session };
@@ -68,38 +45,34 @@ export async function verifyAdminSession(): Promise<{ isAdmin: boolean; user: Us
  */
 export async function loginAsAdminAction() {
   try {
-    const db = await getDb();
     const adminEmail = "admin@truedeal.in";
 
-    let adminUser = await db.collection("users").findOne({
-      $or: [{ email: adminEmail }, { role: "admin" }]
-    });
+    let adminUser = await db.orm.public.User.where((u) =>
+      or(u.email.eq(adminEmail), u.role.eq("admin"))
+    ).first();
 
     if (!adminUser) {
-      const newAdminDoc = {
+      adminUser = await db.orm.public.User.create({
         name: "Super Admin",
         email: adminEmail,
         role: "admin",
         isAdmin: true,
         phone: "+91-9800000000",
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
-      const res = await db.collection("users").insertOne(newAdminDoc);
-      adminUser = { ...newAdminDoc, _id: res.insertedId };
+      });
     } else if (adminUser.role !== "admin") {
-      await db.collection("users").updateOne(
-        { _id: adminUser._id },
-        { $set: { role: "admin", isAdmin: true, updatedAt: new Date() } }
-      );
+      await db.orm.public.User.where({ id: adminUser.id }).update({
+        role: "admin",
+        isAdmin: true,
+        updatedAt: new Date(),
+      });
     }
 
     const sessionPayload: UserSession = {
-      userId: adminUser._id.toString(),
+      userId: adminUser.id,
       email: adminUser.email,
       name: adminUser.name || "Super Admin",
       role: "admin",
-      phone: adminUser.phone || "+91-9800000000"
+      phone: adminUser.phone || "+91-9800000000",
     };
 
     const cookieStore = await cookies();
@@ -107,7 +80,7 @@ export async function loginAsAdminAction() {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       maxAge: 60 * 60 * 24 * 30,
-      path: "/"
+      path: "/",
     });
 
     revalidatePath("/admin");
@@ -126,29 +99,29 @@ export async function loginAsAdminAction() {
  */
 export async function impersonateSellerAction(sellerSlug: string) {
   try {
-    const db = await getDb();
     const cleanSlug = cleanSellerSlug(sellerSlug);
-
     const isAnv = sellerSlug.includes("anv");
-    const seller = await db.collection("sellers").findOne({
-      $or: [
-        { slug: cleanSlug },
-        { slug: sellerSlug },
-        ...(isAnv ? [{ slug: "anv-reealty" }, { slug: "anvreeality" }, { slug: "anv-reality" }] : [])
-      ]
-    });
+    const slugCandidates = Array.from(
+      new Set([
+        cleanSlug,
+        sellerSlug,
+        ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
+      ])
+    );
 
-    const targetSlug = isAnv ? "anvreeality" : (seller?.slug || cleanSlug);
+    const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
+
+    const targetSlug = isAnv ? "anvreeality" : seller?.slug || cleanSlug;
     const storeName = seller?.storeName || (isAnv ? "ANV REEALTY" : "Verified Merchant");
     const email = seller?.email || (isAnv ? "contact@anvreealty.com" : `contact@${cleanSlug}.com`);
 
     const sessionPayload: UserSession = {
-      userId: seller?.userId ? seller.userId.toString() : `seller-${targetSlug}`,
+      userId: seller?.userId || `seller-${targetSlug}`,
       email,
       name: storeName,
       role: "seller",
       storeName,
-      slug: targetSlug
+      slug: targetSlug,
     };
 
     const cookieStore = await cookies();
@@ -156,11 +129,11 @@ export async function impersonateSellerAction(sellerSlug: string) {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       maxAge: 60 * 60 * 24 * 30,
-      path: "/"
+      path: "/",
     });
     cookieStore.set("truedeal_seller_slug", targetSlug, {
       path: "/",
-      maxAge: 60 * 60 * 24 * 30
+      maxAge: 60 * 60 * 24 * 30,
     });
 
     revalidatePath("/dashboard");
@@ -182,75 +155,65 @@ export async function impersonateSellerAction(sellerSlug: string) {
 export async function getAdminOverviewStats() {
   const startTime = Date.now();
   try {
-    const db = await getDb();
+    const [
+      totalUsersAgg,
+      totalSellersAgg,
+      totalCustomersAgg,
+      totalAdminsAgg,
+      totalInquiriesAgg,
+      pendingInquiriesAgg,
+      totalPortfoliosAgg,
+      publishedPortfoliosAgg,
+      totalProductsAgg,
+      totalCategoriesAgg,
+      recentSellers,
+      recentInquiries,
+      groupedProducts,
+    ] = await Promise.all([
+      db.orm.public.User.aggregate((a) => ({ c: a.count() })),
+      db.orm.public.Seller.aggregate((a) => ({ c: a.count() })),
+      db.orm.public.User.where({ role: "customer" }).aggregate((a) => ({ c: a.count() })),
+      db.orm.public.User.where({ role: "admin" }).aggregate((a) => ({ c: a.count() })),
+      db.orm.public.Inquiry.aggregate((a) => ({ c: a.count() })),
+      db.orm.public.Inquiry.where((i) => i.status.in(["NEW", "New", "PENDING", ""])).aggregate((a) => ({
+        c: a.count(),
+      })),
+      db.orm.public.Portfolio.aggregate((a) => ({ c: a.count() })),
+      db.orm.public.Portfolio.where({ isPublished: true }).aggregate((a) => ({ c: a.count() })),
+      db.orm.public.Product.aggregate((a) => ({ c: a.count() })),
+      db.orm.public.Category.aggregate((a) => ({ c: a.count() })),
+      db.orm.public.Seller.orderBy((s) => s.createdAt.desc()).limit(5).all(),
+      db.orm.public.Inquiry.orderBy((i) => i.createdAt.desc()).limit(6).all(),
+      db.orm.public.Product.groupBy("sellerSlug").aggregate((a) => ({ c: a.count() })),
+    ]);
 
-    // 1. Total Users by Role
-    const totalUsers = await db.collection("users").countDocuments();
-    const totalSellersCount = await db.collection("sellers").countDocuments();
-    const totalCustomersCount = await db.collection("users").countDocuments({ role: "customer" });
-    const totalAdminsCount = await db.collection("users").countDocuments({ role: "admin" });
-
-    // 2. Total Inquiries / RFQs
-    const totalInquiries = await db.collection("inquiries").countDocuments();
-    const pendingInquiries = await db.collection("inquiries").countDocuments({ 
-      status: { $in: ["NEW", "PENDING", undefined, ""] } 
-    });
-
-    // 3. Total Portfolios
-    const totalPortfolios = await db.collection("portfolios").countDocuments();
-    const publishedPortfolios = await db.collection("portfolios").countDocuments({ isPublished: true });
-
-    // 4. Multi-Tenant Products Count across all dedicated collections
-    const sellerCollections = await getAllSellerProductCollectionNames();
-    let totalProductsCount = 0;
-    const collectionStats: Array<{ name: string; count: number }> = [];
-
-    for (const colName of sellerCollections) {
-      try {
-        const count = await db.collection(colName).countDocuments();
-        totalProductsCount += count;
-        collectionStats.push({ name: colName, count });
-      } catch {}
-    }
-
-    // 5. Total Categories
-    const totalCategories = await db.collection("categories").countDocuments();
-
-    // 6. Recent Platform Activity
-    const recentSellers = await db.collection("sellers")
-      .find({})
-      .sort({ createdAt: -1 })
-      .limit(5)
-      .toArray();
-
-    const recentInquiries = await db.collection("inquiries")
-      .find({})
-      .sort({ createdAt: -1 })
-      .limit(6)
-      .toArray();
+    const collectionStats = groupedProducts.map((g) => ({
+      name: `products_${g.sellerSlug}`,
+      count: g.c,
+    }));
 
     const pingMs = Date.now() - startTime;
 
     return {
       success: true,
       stats: {
-        totalUsers,
-        totalSellers: totalSellersCount,
-        totalCustomers: totalCustomersCount,
-        totalAdmins: totalAdminsCount,
-        totalProducts: totalProductsCount,
-        totalInquiries,
-        pendingInquiries,
-        totalPortfolios,
-        publishedPortfolios,
-        totalCategories: totalCategories || 8,
-        totalCollections: sellerCollections.length,
+        totalUsers: totalUsersAgg.c,
+        totalSellers: totalSellersAgg.c,
+        totalCustomers: totalCustomersAgg.c,
+        totalAdmins: totalAdminsAgg.c,
+        totalProducts: totalProductsAgg.c,
+        totalInquiries: totalInquiriesAgg.c,
+        pendingInquiries: pendingInquiriesAgg.c,
+        totalPortfolios: totalPortfoliosAgg.c,
+        publishedPortfolios: publishedPortfoliosAgg.c,
+        totalCategories: totalCategoriesAgg.c || 8,
+        totalCollections: Math.max(1, collectionStats.length),
         pingMs,
-        databaseName: db.databaseName
+        databaseName: "prisma-postgres",
       },
       collectionStats,
-      recentSellers: JSON.parse(JSON.stringify(recentSellers)),
-      recentInquiries: JSON.parse(JSON.stringify(recentInquiries))
+      recentSellers: JSON.parse(JSON.stringify(recentSellers.map((s) => ({ ...s, _id: s.id })))),
+      recentInquiries: JSON.parse(JSON.stringify(recentInquiries.map((i) => ({ ...i, _id: i.id })))),
     };
   } catch (err: any) {
     console.error("getAdminOverviewStats error:", err);
@@ -270,11 +233,11 @@ export async function getAdminOverviewStats() {
         totalCategories: 8,
         totalCollections: 1,
         pingMs: 0,
-        databaseName: "Truedeal"
+        databaseName: "prisma-postgres",
       },
       collectionStats: [],
       recentSellers: [],
-      recentInquiries: []
+      recentInquiries: [],
     };
   }
 }
@@ -290,52 +253,45 @@ export async function getAdminSellersList(params?: {
   limit?: number;
 }) {
   try {
-    const db = await getDb();
     const search = params?.search?.trim() || "";
-    const filterQuery: any = {};
-
-    if (search) {
-      filterQuery.$or = [
-        { storeName: { $regex: search, $options: "i" } },
-        { slug: { $regex: search, $options: "i" } },
-        { email: { $regex: search, $options: "i" } },
-        { phone: { $regex: search, $options: "i" } },
-        { city: { $regex: search, $options: "i" } },
-        { businessType: { $regex: search, $options: "i" } }
-      ];
-    }
+    let query = db.orm.public.Seller.orderBy((s) => s.createdAt.desc());
 
     if (params?.status === "active") {
-      filterQuery.isActive = { $ne: false };
+      query = db.orm.public.Seller.where({ isActive: true }).orderBy((s) => s.createdAt.desc());
     } else if (params?.status === "inactive") {
-      filterQuery.isActive = false;
+      query = db.orm.public.Seller.where({ isActive: false }).orderBy((s) => s.createdAt.desc());
     }
 
-    if (params?.verified === "true") {
-      filterQuery.isVerified = true;
-    } else if (params?.verified === "false") {
-      filterQuery.isVerified = { $ne: true };
+    if (search) {
+      const pattern = `%${search}%`;
+      query = query.where((s) =>
+        or(
+          s.storeName.ilike(pattern),
+          s.slug.ilike(pattern),
+          s.email.ilike(pattern),
+          s.phone.ilike(pattern),
+          s.city.ilike(pattern),
+          s.businessType.ilike(pattern)
+        )
+      );
     }
 
-    const sellersRaw = await db.collection("sellers")
-      .find(filterQuery)
-      .sort({ createdAt: -1 })
-      .toArray();
+    const sellersRaw = await query.all();
 
-    // Enrich each seller with product count & portfolio info
     const enrichedSellers = await Promise.all(
       sellersRaw.map(async (s) => {
+        const cleanSlug = cleanSellerSlug(s.slug);
         const colName = s.collectionName || getSellerProductCollectionName(s.slug);
-        let productCount = 0;
-        try {
-          productCount = await db.collection(colName).countDocuments();
-        } catch {}
+        const prodCountAgg = await db.orm.public.Product.where((p) =>
+          or(p.sellerSlug.eq(s.slug), p.sellerSlug.eq(cleanSlug))
+        ).aggregate((a) => ({ c: a.count() }));
 
-        const portfolio = await db.collection("portfolios").findOne({ slug: s.slug });
+        const portfolio = await db.orm.public.Portfolio.where({ slug: s.slug }).first();
+        const isVerified = Boolean(s.gstin);
 
         return {
-          _id: s._id.toString(),
-          userId: s.userId ? s.userId.toString() : "",
+          _id: s.id,
+          userId: s.userId || "",
           storeName: s.storeName || "Unnamed Store",
           slug: s.slug || "seller",
           collectionName: colName,
@@ -346,21 +302,28 @@ export async function getAdminSellersList(params?: {
           website: s.website || portfolio?.website || "",
           gstin: s.gstin || portfolio?.gstin || "",
           isActive: s.isActive !== false,
-          isVerified: s.isVerified === true || Boolean(s.gstin),
-          productCount,
+          isVerified,
+          productCount: prodCountAgg.c,
           hasPortfolio: Boolean(portfolio),
           portfolioPublished: portfolio?.isPublished !== false,
           rating: portfolio?.rating || 4.9,
           totalReviews: portfolio?.totalReviews || 0,
-          createdAt: s.createdAt ? new Date(s.createdAt).toISOString() : new Date().toISOString()
+          createdAt: s.createdAt ? new Date(s.createdAt).toISOString() : new Date().toISOString(),
         };
       })
     );
 
+    const filteredByVerified =
+      params?.verified === "true"
+        ? enrichedSellers.filter((s) => s.isVerified)
+        : params?.verified === "false"
+        ? enrichedSellers.filter((s) => !s.isVerified)
+        : enrichedSellers;
+
     return {
       success: true,
-      sellers: enrichedSellers,
-      total: enrichedSellers.length
+      sellers: filteredByVerified,
+      total: filteredByVerified.length,
     };
   } catch (err: any) {
     console.error("getAdminSellersList error:", err);
@@ -368,36 +331,32 @@ export async function getAdminSellersList(params?: {
   }
 }
 
-export async function updateSellerStatusAction(slug: string, updates: {
-  isActive?: boolean;
-  isVerified?: boolean;
-  storeName?: string;
-  businessType?: string;
-  city?: string;
-  phone?: string;
-  email?: string;
-}) {
+export async function updateSellerStatusAction(
+  slug: string,
+  updates: {
+    isActive?: boolean;
+    isVerified?: boolean;
+    storeName?: string;
+    businessType?: string;
+    city?: string;
+    phone?: string;
+    email?: string;
+  }
+) {
   try {
-    const db = await getDb();
     const cleanSlug = cleanSellerSlug(slug);
+    const { isVerified: _iv, ...validUpdates } = updates;
 
-    const updateDoc: any = {
-      ...updates,
-      updatedAt: new Date()
-    };
+    await db.orm.public.Seller.where((s) => or(s.slug.eq(slug), s.slug.eq(cleanSlug))).update({
+      ...validUpdates,
+      updatedAt: new Date(),
+    });
 
-    await db.collection("sellers").updateOne(
-      { slug: cleanSlug },
-      { $set: updateDoc },
-      { upsert: false }
-    );
-
-    // If storeName updated, sync portfolio
     if (updates.storeName) {
-      await db.collection("portfolios").updateOne(
-        { slug: cleanSlug },
-        { $set: { companyName: updates.storeName, updatedAt: new Date() } }
-      );
+      await db.orm.public.Portfolio.where((p) => or(p.slug.eq(slug), p.slug.eq(cleanSlug))).update({
+        companyName: updates.storeName,
+        updatedAt: new Date(),
+      });
     }
 
     revalidatePath("/admin/sellers");
@@ -411,17 +370,15 @@ export async function updateSellerStatusAction(slug: string, updates: {
 
 export async function deleteSellerAction(slug: string, purgeCollection: boolean = false) {
   try {
-    const db = await getDb();
     const cleanSlug = cleanSellerSlug(slug);
 
-    await db.collection("sellers").deleteOne({ slug: cleanSlug });
-    await db.collection("portfolios").deleteOne({ slug: cleanSlug });
+    await db.orm.public.Seller.where((s) => or(s.slug.eq(slug), s.slug.eq(cleanSlug))).deleteAll();
+    await db.orm.public.Portfolio.where((p) => or(p.slug.eq(slug), p.slug.eq(cleanSlug))).deleteAll();
 
     if (purgeCollection) {
-      const colName = getSellerProductCollectionName(cleanSlug);
-      try {
-        await db.collection(colName).drop();
-      } catch {}
+      await db.orm.public.Product.where((p) =>
+        or(p.sellerSlug.eq(slug), p.sellerSlug.eq(cleanSlug))
+      ).deleteAll();
     }
 
     revalidatePath("/admin/sellers");
@@ -444,73 +401,63 @@ export async function getAdminProductsList(params?: {
   limit?: number;
 }) {
   try {
-    const db = await getDb();
     const search = params?.search?.toLowerCase().trim() || "";
     const sellerSlug = params?.sellerSlug || "all";
     const categoryFilter = params?.category || "all";
 
-    let targetCollections: string[] = [];
+    let query = db.orm.public.Product.orderBy((p) => p.createdAt.desc());
+
     if (sellerSlug !== "all") {
-      targetCollections = [getSellerProductCollectionName(sellerSlug)];
-    } else {
-      targetCollections = await getAllSellerProductCollectionNames();
+      const clean = cleanSellerSlug(sellerSlug);
+      query = query.where((p) => or(p.sellerSlug.eq(sellerSlug), p.sellerSlug.eq(clean)));
+    }
+    if (categoryFilter !== "all") {
+      query = query.where((p) => p.category.ilike(`%${categoryFilter}%`));
     }
 
-    let allProducts: any[] = [];
+    const items = await query.limit(300).all();
 
-    for (const colName of targetCollections) {
-      try {
-        const query: any = {};
-        if (categoryFilter !== "all") {
-          query.category = { $regex: categoryFilter, $options: "i" };
-        }
+    let allProducts = items.map((item) => {
+      const imgs = Array.isArray(item.images) ? (item.images as any[]) : [];
+      return {
+        _id: item.id,
+        title: item.title || item.name || "Untitled Listing",
+        description: item.description || item.shortDesc || "",
+        price: item.price || 0,
+        originalPrice: item.originalPrice,
+        category: item.category || "General",
+        brand: item.brand || item.sellerSlug,
+        sellerSlug: item.sellerSlug,
+        collectionName: item.sourceCollection || `products_${item.sellerSlug}`,
+        image:
+          imgs.find((img: any) => img.isPrimary)?.url ||
+          imgs[0]?.url ||
+          item.primaryImage ||
+          item.image ||
+          "https://images.unsplash.com/photo-1557821552-17105176677c?w=400&q=80",
+        isActive: item.isActive !== false,
+        isFeatured: false,
+        aiVisibility: item.aiVisibility || 90,
+        sourceUrl: item.sourceUrl || item.buyUrl || item.productUrl || "",
+        createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString(),
+      };
+    });
 
-        const items = await db.collection(colName).find(query).limit(150).toArray();
-
-        const derivedSellerSlug = colName.startsWith("products_")
-          ? colName.replace("products_", "").replace(/_/g, "-")
-          : "general";
-
-        for (const item of items) {
-          allProducts.push({
-            _id: item._id.toString(),
-            title: item.title || item.name || "Untitled Listing",
-            description: item.description || item.shortDesc || "",
-            price: item.price || 0,
-            originalPrice: item.originalPrice,
-            category: item.category || "General",
-            brand: item.brand || item.sellerName || derivedSellerSlug,
-            sellerSlug: item.sellerSlug || derivedSellerSlug,
-            collectionName: colName,
-            image: item.images?.find((img: any) => img.isPrimary)?.url || item.images?.[0]?.url || item.image || "https://images.unsplash.com/photo-1557821552-17105176677c?w=400&q=80",
-            isActive: item.isActive !== false,
-            isFeatured: item.isFeatured === true,
-            aiVisibility: item.aiVisibility || 90,
-            sourceUrl: item.sourceUrl || item.buyUrl || item.productUrl || "",
-            createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString()
-          });
-        }
-      } catch {}
-    }
-
-    // Filter by search in memory across multi-tenant aggregations
     if (search) {
-      allProducts = allProducts.filter(p => 
-        p.title.toLowerCase().includes(search) ||
-        p.description.toLowerCase().includes(search) ||
-        p.category.toLowerCase().includes(search) ||
-        p.brand.toLowerCase().includes(search) ||
-        p.sellerSlug.toLowerCase().includes(search)
+      allProducts = allProducts.filter(
+        (p) =>
+          p.title.toLowerCase().includes(search) ||
+          p.description.toLowerCase().includes(search) ||
+          p.category.toLowerCase().includes(search) ||
+          (p.brand || "").toLowerCase().includes(search) ||
+          p.sellerSlug.toLowerCase().includes(search)
       );
     }
-
-    // Sort by latest
-    allProducts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
     return {
       success: true,
       products: allProducts,
-      total: allProducts.length
+      total: allProducts.length,
     };
   } catch (err: any) {
     console.error("getAdminProductsList error:", err);
@@ -518,28 +465,25 @@ export async function getAdminProductsList(params?: {
   }
 }
 
-export async function updateAdminProductAction(productId: string, sellerSlug: string, updates: {
-  title?: string;
-  price?: number;
-  category?: string;
-  isActive?: boolean;
-  isFeatured?: boolean;
-  aiVisibility?: number;
-  description?: string;
-}) {
+export async function updateAdminProductAction(
+  productId: string,
+  _sellerSlug: string,
+  updates: {
+    title?: string;
+    price?: number;
+    category?: string;
+    isActive?: boolean;
+    isFeatured?: boolean;
+    aiVisibility?: number;
+    description?: string;
+  }
+) {
   try {
-    const db = await getDb();
-    const colName = getSellerProductCollectionName(sellerSlug);
-    const objId = safeObjectId(productId);
-
-    if (!objId) {
-      return { success: false, error: "Invalid product ID" };
-    }
-
-    await db.collection(colName).updateOne(
-      { _id: objId },
-      { $set: { ...updates, updatedAt: new Date() } }
-    );
+    const { isFeatured: _if, ...validUpdates } = updates;
+    await db.orm.public.Product.where({ id: productId }).update({
+      ...validUpdates,
+      updatedAt: new Date(),
+    });
 
     revalidatePath("/admin/products");
     revalidatePath("/dashboard/catalog");
@@ -551,17 +495,9 @@ export async function updateAdminProductAction(productId: string, sellerSlug: st
   }
 }
 
-export async function deleteAdminProductAction(productId: string, sellerSlug: string) {
+export async function deleteAdminProductAction(productId: string, _sellerSlug: string) {
   try {
-    const db = await getDb();
-    const colName = getSellerProductCollectionName(sellerSlug);
-    const objId = safeObjectId(productId);
-
-    if (!objId) {
-      return { success: false, error: "Invalid product ID" };
-    }
-
-    await db.collection(colName).deleteOne({ _id: objId });
+    await db.orm.public.Product.where({ id: productId }).deleteAll();
 
     revalidatePath("/admin/products");
     revalidatePath("/dashboard/catalog");
@@ -581,51 +517,46 @@ export async function getAdminInquiriesList(params?: {
   sellerSlug?: string;
 }) {
   try {
-    const db = await getDb();
-    const query: any = {};
+    let query = db.orm.public.Inquiry.orderBy((i) => i.createdAt.desc());
 
     if (params?.status && params.status !== "all") {
-      query.status = params.status;
+      query = query.where({ status: params.status });
     }
-
     if (params?.sellerSlug && params.sellerSlug !== "all") {
-      query.sellerSlug = params.sellerSlug;
+      query = query.where({ sellerSlug: params.sellerSlug });
     }
-
     if (params?.search) {
-      const s = params.search.trim();
-      query.$or = [
-        { name: { $regex: s, $options: "i" } },
-        { email: { $regex: s, $options: "i" } },
-        { phone: { $regex: s, $options: "i" } },
-        { subject: { $regex: s, $options: "i" } },
-        { message: { $regex: s, $options: "i" } },
-        { sellerSlug: { $regex: s, $options: "i" } },
-        { productTitle: { $regex: s, $options: "i" } }
-      ];
+      const pattern = `%${params.search.trim()}%`;
+      query = query.where((i) =>
+        or(
+          i.name.ilike(pattern),
+          i.email.ilike(pattern),
+          i.phone.ilike(pattern),
+          i.message.ilike(pattern),
+          i.sellerSlug.ilike(pattern),
+          i.productTitle.ilike(pattern)
+        )
+      );
     }
 
-    const inquiriesRaw = await db.collection("inquiries")
-      .find(query)
-      .sort({ createdAt: -1 })
-      .toArray();
+    const inquiriesRaw = await query.all();
 
-    const formatted = inquiriesRaw.map(inq => ({
-      _id: inq._id.toString(),
+    const formatted = inquiriesRaw.map((inq) => ({
+      _id: inq.id,
       name: inq.name || "Anonymous Buyer",
       email: inq.email || "",
       phone: inq.phone || "",
       sellerSlug: inq.sellerSlug || "general",
-      productTitle: inq.productTitle || inq.subject || "General RFQ Inquiry",
-      message: inq.message || inq.notes || "",
+      productTitle: inq.productTitle || "General RFQ Inquiry",
+      message: inq.message || "",
       status: inq.status || "NEW",
-      createdAt: inq.createdAt ? new Date(inq.createdAt).toISOString() : new Date().toISOString()
+      createdAt: inq.createdAt ? new Date(inq.createdAt).toISOString() : new Date().toISOString(),
     }));
 
     return {
       success: true,
       inquiries: formatted,
-      total: formatted.length
+      total: formatted.length,
     };
   } catch (err: any) {
     console.error("getAdminInquiriesList error:", err);
@@ -633,16 +564,12 @@ export async function getAdminInquiriesList(params?: {
   }
 }
 
-export async function updateInquiryStatusAction(inquiryId: string, status: "NEW" | "IN_PROGRESS" | "RESOLVED" | "CLOSED") {
+export async function updateInquiryStatusAction(
+  inquiryId: string,
+  status: "NEW" | "IN_PROGRESS" | "RESOLVED" | "CLOSED"
+) {
   try {
-    const db = await getDb();
-    const objId = safeObjectId(inquiryId);
-    if (!objId) return { success: false, error: "Invalid inquiry ID" };
-
-    await db.collection("inquiries").updateOne(
-      { _id: objId },
-      { $set: { status, updatedAt: new Date() } }
-    );
+    await db.orm.public.Inquiry.where({ id: inquiryId }).update({ status });
 
     revalidatePath("/admin/inquiries");
     revalidatePath("/admin");
@@ -655,11 +582,7 @@ export async function updateInquiryStatusAction(inquiryId: string, status: "NEW"
 
 export async function deleteInquiryAction(inquiryId: string) {
   try {
-    const db = await getDb();
-    const objId = safeObjectId(inquiryId);
-    if (!objId) return { success: false, error: "Invalid inquiry ID" };
-
-    await db.collection("inquiries").deleteOne({ _id: objId });
+    await db.orm.public.Inquiry.where({ id: inquiryId }).deleteAll();
 
     revalidatePath("/admin/inquiries");
     return { success: true };
@@ -672,48 +595,42 @@ export async function deleteInquiryAction(inquiryId: string) {
 /**
  * 6. User Management & Access Elevation
  */
-export async function getAdminUsersList(params?: {
-  search?: string;
-  role?: string;
-}) {
+export async function getAdminUsersList(params?: { search?: string; role?: string }) {
   try {
-    const db = await getDb();
-    const query: any = {};
+    let query = db.orm.public.User.orderBy((u) => u.createdAt.desc());
 
     if (params?.role && params.role !== "all") {
-      query.role = params.role;
+      query = query.where({ role: params.role });
     }
-
     if (params?.search) {
-      const s = params.search.trim();
-      query.$or = [
-        { name: { $regex: s, $options: "i" } },
-        { email: { $regex: s, $options: "i" } },
-        { phone: { $regex: s, $options: "i" } },
-        { role: { $regex: s, $options: "i" } }
-      ];
+      const pattern = `%${params.search.trim()}%`;
+      query = query.where((u) =>
+        or(
+          u.name.ilike(pattern),
+          u.email.ilike(pattern),
+          u.phone.ilike(pattern),
+          u.role.ilike(pattern)
+        )
+      );
     }
 
-    const usersRaw = await db.collection("users")
-      .find(query)
-      .sort({ createdAt: -1 })
-      .toArray();
+    const usersRaw = await query.all();
 
-    const formatted = usersRaw.map(u => ({
-      _id: u._id.toString(),
+    const formatted = usersRaw.map((u) => ({
+      _id: u.id,
       name: u.name || "User",
       email: u.email || "",
       phone: u.phone || "",
       role: u.role || "customer",
       isAdmin: u.role === "admin" || Boolean(u.isAdmin),
-      isVerified: Boolean(u.isVerified || u.phone),
-      createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : new Date().toISOString()
+      isVerified: Boolean(u.phone),
+      createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : new Date().toISOString(),
     }));
 
     return {
       success: true,
       users: formatted,
-      total: formatted.length
+      total: formatted.length,
     };
   } catch (err: any) {
     console.error("getAdminUsersList error:", err);
@@ -721,22 +638,16 @@ export async function getAdminUsersList(params?: {
   }
 }
 
-export async function updateUserRoleAction(userId: string, newRole: "admin" | "seller" | "customer") {
+export async function updateUserRoleAction(
+  userId: string,
+  newRole: "admin" | "seller" | "customer"
+) {
   try {
-    const db = await getDb();
-    const objId = safeObjectId(userId);
-    if (!objId) return { success: false, error: "Invalid user ID" };
-
-    await db.collection("users").updateOne(
-      { _id: objId },
-      { 
-        $set: { 
-          role: newRole, 
-          isAdmin: newRole === "admin",
-          updatedAt: new Date() 
-        } 
-      }
-    );
+    await db.orm.public.User.where({ id: userId }).update({
+      role: newRole,
+      isAdmin: newRole === "admin",
+      updatedAt: new Date(),
+    });
 
     revalidatePath("/admin/users");
     revalidatePath("/admin");
@@ -749,11 +660,7 @@ export async function updateUserRoleAction(userId: string, newRole: "admin" | "s
 
 export async function deleteUserAction(userId: string) {
   try {
-    const db = await getDb();
-    const objId = safeObjectId(userId);
-    if (!objId) return { success: false, error: "Invalid user ID" };
-
-    await db.collection("users").deleteOne({ _id: objId });
+    await db.orm.public.User.where({ id: userId }).deleteAll();
 
     revalidatePath("/admin/users");
     return { success: true };
@@ -768,32 +675,36 @@ export async function deleteUserAction(userId: string) {
  */
 export async function getAdminCategoriesList() {
   try {
-    const db = await getDb();
-    let categories = await db.collection("categories").find({}).sort({ order: 1 }).toArray();
+    let categories = await db.orm.public.Category.orderBy((c) => c.order.asc()).all();
 
     if (categories.length === 0) {
-      // Seed default marketplace categories if empty
       const defaultCategories = [
         { name: "Real Estate & Properties", slug: "real-estate", icon: "Building2", count: "1,200+", tags: ["Apartments", "Commercial", "Plots", "Villas"], isFeatured: true, order: 1 },
         { name: "Electronics & Tech", slug: "electronics", icon: "Laptop", count: "3,500+", tags: ["Laptops", "Smartphones", "Audio", "Monitors"], isFeatured: true, order: 2 },
         { name: "Ayurveda & Wellness", slug: "ayurveda", icon: "Sparkles", count: "800+", tags: ["Herbal", "Supplements", "Oils", "Organic"], isFeatured: true, order: 3 },
         { name: "Industrial & Machinery", slug: "industrial", icon: "Store", count: "650+", tags: ["Pumps", "Motors", "Tools", "Equipment"], isFeatured: true, order: 4 },
         { name: "Fashion & Lifestyle", slug: "fashion", icon: "Tag", count: "2,100+", tags: ["Ethnic", "Footwear", "Apparel", "Jewelry"], isFeatured: true, order: 5 },
-        { name: "Home & Construction", slug: "home", icon: "Home", count: "950+", tags: ["Tiles", "Sanitary", "Lighting", "Paint"], isFeatured: true, order: 6 }
+        { name: "Home & Construction", slug: "home", icon: "Home", count: "950+", tags: ["Tiles", "Sanitary", "Lighting", "Paint"], isFeatured: true, order: 6 },
       ];
-      await db.collection("categories").insertMany(defaultCategories as any);
-      categories = await db.collection("categories").find({}).sort({ order: 1 }).toArray();
+      for (const cat of defaultCategories) {
+        await db.orm.public.Category.upsert({
+          conflictOn: { slug: cat.slug },
+          create: cat,
+          update: cat,
+        });
+      }
+      categories = await db.orm.public.Category.orderBy((c) => c.order.asc()).all();
     }
 
-    const formatted = categories.map(c => ({
-      _id: c._id.toString(),
+    const formatted = categories.map((c) => ({
+      _id: c.id,
       name: c.name,
       slug: c.slug,
       icon: c.icon || "Tag",
       count: c.count || "100+",
-      tags: c.tags || [],
+      tags: (c.tags as string[]) || [],
       isFeatured: c.isFeatured !== false,
-      order: c.order || 0
+      order: c.order || 0,
     }));
 
     return { success: true, categories: formatted };
@@ -812,24 +723,22 @@ export async function saveAdminCategoryAction(categoryData: {
   isFeatured?: boolean;
 }) {
   try {
-    const db = await getDb();
-    const updateDoc: any = {
+    const payload = {
       name: categoryData.name.trim(),
       slug: categoryData.slug.toLowerCase().trim(),
       icon: categoryData.icon || "Tag",
       tags: categoryData.tags || [],
       isFeatured: categoryData.isFeatured !== false,
-      updatedAt: new Date()
     };
 
     if (categoryData._id) {
-      const objId = safeObjectId(categoryData._id);
-      if (objId) {
-        await db.collection("categories").updateOne({ _id: objId }, { $set: updateDoc });
-      }
+      await db.orm.public.Category.where({ id: categoryData._id }).update(payload);
     } else {
-      updateDoc.createdAt = new Date();
-      await db.collection("categories").insertOne(updateDoc);
+      await db.orm.public.Category.upsert({
+        conflictOn: { slug: payload.slug },
+        create: payload,
+        update: payload,
+      });
     }
 
     revalidatePath("/admin/categories");
@@ -843,11 +752,7 @@ export async function saveAdminCategoryAction(categoryData: {
 
 export async function deleteAdminCategoryAction(categoryId: string) {
   try {
-    const db = await getDb();
-    const objId = safeObjectId(categoryId);
-    if (!objId) return { success: false, error: "Invalid category ID" };
-
-    await db.collection("categories").deleteOne({ _id: objId });
+    await db.orm.public.Category.where({ id: categoryId }).deleteAll();
 
     revalidatePath("/admin/categories");
     return { success: true };
@@ -863,44 +768,47 @@ export async function deleteAdminCategoryAction(categoryId: string) {
 export async function getAdminSystemStatusAction() {
   const startTime = Date.now();
   try {
-    const client = await clientPromise;
-    const db = client.db();
-
-    // Ping check
-    const pingResult = await db.command({ ping: 1 });
+    await db.query(db.raw.sql`SELECT 1 AS ok`.returnsRow({ ok: "pg/int4@1" }).build());
     const pingMs = Date.now() - startTime;
 
-    // List all collections and count documents
-    const cols = await db.listCollections().toArray();
+    const counters: Array<{ name: string; type: string; count: () => Promise<number> }> = [
+      { name: "users", type: "System Table", count: async () => (await db.orm.public.User.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "sellers", type: "System Table", count: async () => (await db.orm.public.Seller.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "portfolios", type: "System Table", count: async () => (await db.orm.public.Portfolio.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "products", type: "Tenant Catalog", count: async () => (await db.orm.public.Product.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "categories", type: "System Table", count: async () => (await db.orm.public.Category.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "inquiries", type: "System Table", count: async () => (await db.orm.public.Inquiry.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "orders", type: "System Table", count: async () => (await db.orm.public.Order.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "chat_sessions", type: "System Table", count: async () => (await db.orm.public.ChatSession.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "chat_messages", type: "System Table", count: async () => (await db.orm.public.ChatMessage.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "visitor_events", type: "System Table", count: async () => (await db.orm.public.VisitorEvent.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "searches", type: "System Table", count: async () => (await db.orm.public.Search.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "search_logs", type: "System Table", count: async () => (await db.orm.public.SearchLog.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "otps", type: "System Table", count: async () => (await db.orm.public.Otp.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "platform_settings", type: "System Table", count: async () => (await db.orm.public.PlatformSetting.aggregate((a) => ({ c: a.count() }))).c },
+    ];
+
     const collectionsWithStats = await Promise.all(
-      cols.map(async (col) => {
-        let count = 0;
-        try {
-          count = await db.collection(col.name).countDocuments();
-        } catch {}
-        return {
-          name: col.name,
-          type: col.name.startsWith("products_") ? "Tenant Catalog" : "System Collection",
-          documentCount: count
-        };
-      })
+      counters.map(async (c) => ({
+        name: c.name,
+        type: c.type,
+        documentCount: await c.count().catch(() => 0),
+      }))
     );
 
-    // Sort: Tenant collections first, then alphabetical
     collectionsWithStats.sort((a, b) => b.documentCount - a.documentCount);
-
     const totalDocs = collectionsWithStats.reduce((acc, c) => acc + c.documentCount, 0);
 
     return {
       success: true,
       status: "HEALTHY",
-      databaseName: db.databaseName,
+      databaseName: "prisma-postgres",
       pingMs,
-      pingResult,
-      totalCollections: cols.length,
+      pingResult: { ok: 1 },
+      totalCollections: collectionsWithStats.length,
       totalDocuments: totalDocs,
       collections: collectionsWithStats,
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
     };
   } catch (err: any) {
     console.error("getAdminSystemStatusAction error:", err);
@@ -911,7 +819,7 @@ export async function getAdminSystemStatusAction() {
       pingMs: Date.now() - startTime,
       totalCollections: 0,
       totalDocuments: 0,
-      collections: []
+      collections: [],
     };
   }
 }
@@ -944,26 +852,38 @@ const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   announcementBanner: {
     enabled: false,
     text: "Welcome to TrueDeal 2.0! Instant Verified Catalog Discovery.",
-    type: "info"
+    type: "info",
   },
   geminiModel: "gemini-2.0-flash",
   razorpayMode: "test",
-  autoVerifySellers: false
+  autoVerifySellers: false,
 };
 
 export async function getAdminPlatformSettings(): Promise<{ success: boolean; settings: PlatformSettings }> {
   try {
-    const db = await getDb();
-    const doc = await db.collection("platform_settings").findOne({ key: "global_config" });
+    const doc = await db.orm.public.PlatformSetting.where({ key: "global_config" }).first();
 
     if (!doc) {
       return { success: true, settings: DEFAULT_PLATFORM_SETTINGS };
     }
 
-    const { _id, key, ...rest } = doc;
     return {
       success: true,
-      settings: { ...DEFAULT_PLATFORM_SETTINGS, ...rest }
+      settings: {
+        marketplaceName: doc.marketplaceName || DEFAULT_PLATFORM_SETTINGS.marketplaceName,
+        tagline: doc.tagline || DEFAULT_PLATFORM_SETTINGS.tagline,
+        supportEmail: doc.supportEmail || DEFAULT_PLATFORM_SETTINGS.supportEmail,
+        supportPhone: doc.supportPhone || DEFAULT_PLATFORM_SETTINGS.supportPhone,
+        maintenanceMode: Boolean(doc.maintenanceMode),
+        announcementBanner:
+          (doc.announcementBanner as PlatformSettings["announcementBanner"]) ||
+          DEFAULT_PLATFORM_SETTINGS.announcementBanner,
+        geminiModel: doc.geminiModel || DEFAULT_PLATFORM_SETTINGS.geminiModel,
+        razorpayMode:
+          (doc.razorpayMode as PlatformSettings["razorpayMode"]) ||
+          DEFAULT_PLATFORM_SETTINGS.razorpayMode,
+        autoVerifySellers: Boolean(doc.autoVerifySellers),
+      },
     };
   } catch (err: any) {
     console.error("getAdminPlatformSettings error:", err);
@@ -973,12 +893,17 @@ export async function getAdminPlatformSettings(): Promise<{ success: boolean; se
 
 export async function updateAdminPlatformSettings(settings: Partial<PlatformSettings>) {
   try {
-    const db = await getDb();
-    await db.collection("platform_settings").updateOne(
-      { key: "global_config" },
-      { $set: { ...settings, updatedAt: new Date() } },
-      { upsert: true }
-    );
+    await db.orm.public.PlatformSetting.upsert({
+      conflictOn: { key: "global_config" },
+      create: {
+        key: "global_config",
+        ...settings,
+      },
+      update: {
+        ...settings,
+        updatedAt: new Date(),
+      },
+    });
 
     revalidatePath("/admin/settings");
     revalidatePath("/");
@@ -994,31 +919,29 @@ export async function updateAdminPlatformSettings(settings: Partial<PlatformSett
  */
 export async function runAdminMaintenanceAction(actionType: "sync_sellers" | "clean_empty_otps") {
   try {
-    const db = await getDb();
-
     if (actionType === "sync_sellers") {
-      // Ensure all sellers have dedicated collection names assigned
-      const sellers = await db.collection("sellers").find({}).toArray();
+      const sellers = await db.orm.public.Seller.all();
       let updatedCount = 0;
 
       for (const s of sellers) {
         const expectedCol = getSellerProductCollectionName(s.slug);
         if (s.collectionName !== expectedCol) {
-          await db.collection("sellers").updateOne(
-            { _id: s._id },
-            { $set: { collectionName: expectedCol, updatedAt: new Date() } }
-          );
+          await db.orm.public.Seller.where({ id: s.id }).update({
+            collectionName: expectedCol,
+            updatedAt: new Date(),
+          });
           updatedCount++;
         }
       }
 
       revalidatePath("/admin/sellers");
-      return { success: true, message: `Synchronized ${updatedCount} seller collections successfully.` };
+      return { success: true, message: `Synchronized ${updatedCount} seller partitions successfully.` };
     }
 
     if (actionType === "clean_empty_otps") {
-      const res = await db.collection("otps").deleteMany({ expiresAt: { $lt: new Date() } });
-      return { success: true, message: `Cleaned ${res.deletedCount} expired OTP records.` };
+      const now = new Date();
+      const deletedCount = await db.orm.public.Otp.where((o) => o.expiresAt.lt(now)).deleteAndCount();
+      return { success: true, message: `Cleaned ${deletedCount} expired OTP records.` };
     }
 
     return { success: true, message: "Action executed successfully." };
@@ -1029,9 +952,10 @@ export async function runAdminMaintenanceAction(actionType: "sync_sellers" | "cl
 }
 
 /**
- * 11. Visitor Analytics & Traffic Telemetry (100% Real Database Queries)
+ * 11. Visitor Analytics & Traffic Telemetry
  */
-export async function getAdminVisitorAnalyticsAction(timeRange: "today" | "7d" | "30d" | "90d" = "7d") {
+export async function getAdminVisitorAnalyticsAction(
+  timeRange: "today" | "7d" | "30d" | "90d" = "7d"
+) {
   return await getRealVisitorAnalytics(timeRange);
 }
-

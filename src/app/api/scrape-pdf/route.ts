@@ -60,44 +60,51 @@ export async function POST(req: NextRequest) {
 
     // Direct commit action for previously previewed items
     if (action === "commit_items" && Array.isArray(items)) {
-      const { getSellerProductsCollection, cleanSellerSlug, getDb } = await import("@/lib/mongodb");
+      const { db } = await import("@/prisma/db");
+      const { cleanSellerSlug } = await import("@/lib/slug-utils");
       const cleanSlug = cleanSellerSlug(sellerSlug || "default");
-      const col = await getSellerProductsCollection(cleanSlug);
-      const globalCol = (await getDb()).collection("products");
       let savedCount = 0;
 
       for (const item of items) {
+        const now = new Date();
         const doc = {
           title: item.title,
           brand: item.brand || "Verified Brand",
           category: item.category || "General Catalog",
-          price: item.price || 0,
-          originalPrice: item.originalPrice,
-          discount: item.discount,
-          description: item.description,
-          sku: item.sku,
+          price: Number(item.price) || 0,
+          originalPrice: item.originalPrice ? Number(item.originalPrice) : null,
+          discount: item.discount ?? null,
+          description: item.description ?? null,
+          sku: item.sku ?? null,
           specs: item.specs || [],
           aiKeywords: item.aiKeywords || [],
-          primaryImage: item.primaryImage,
+          primaryImage: item.primaryImage ?? null,
           images: [{ url: item.primaryImage, isPrimary: true }],
           inventory: item.inventory || 25,
           inStock: item.inStock !== false,
           sellerSlug: cleanSlug,
           sourceType: "pdf_scraper",
           sourceDocument: filename || "manual_commit.pdf",
-          createdAt: new Date(),
-          updatedAt: new Date()
+          updatedAt: now,
         };
 
-        await col.updateOne({ title: item.title, sellerSlug: cleanSlug }, { $set: doc }, { upsert: true });
-        await globalCol.updateOne({ title: item.title, sellerSlug: cleanSlug }, { $set: doc }, { upsert: true });
+        const existing = await db.orm.public.Product.where({
+          title: item.title,
+          sellerSlug: cleanSlug,
+        }).first();
+
+        if (existing) {
+          await db.orm.public.Product.where({ id: existing.id }).update(doc);
+        } else {
+          await db.orm.public.Product.create({ ...doc, createdAt: now });
+        }
         savedCount++;
       }
 
       return NextResponse.json({
         success: true,
-        message: `Successfully imported ${savedCount} items into products_${cleanSlug}.`,
-        savedCount
+        message: `Successfully imported ${savedCount} items for seller ${cleanSlug}.`,
+        savedCount,
       });
     }
 

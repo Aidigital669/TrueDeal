@@ -11,10 +11,8 @@
  */
 
 import * as cheerio from "cheerio";
-import { ObjectId } from "mongodb";
 // Import revalidatePath only in Next.js runtime; use no-op for CLI
 let revalidatePath = (path: string) => {};
-import clientPromise from "./mongodb";
 import { getCurrentUserSession } from "./auth-actions";
 import { DeepCrawlResult, DeepScrapedCompany, DeepScrapedProduct, CrawledPageInfo } from "./deep-website-crawler";
 import { 

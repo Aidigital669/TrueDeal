@@ -1,35 +1,40 @@
 import { NextResponse } from "next/server";
-import clientPromise from "@/lib/mongodb";
+import { getDb } from "@/prisma/db";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   const startTime = Date.now();
 
   try {
-    const client = await clientPromise;
-    if (!client) {
-      return NextResponse.json({
-        success: false,
-        status: "DISCONNECTED",
-        error: "MongoClient instance is null or undefined.",
-        pingMs: Date.now() - startTime
-      }, { status: 500 });
-    }
+    const db = getDb();
 
-    const db = client.db();
-    
-    // Send ping command to MongoDB database
-    const pingResult = await db.command({ ping: 1 });
+    await db.query(db.raw.sql`SELECT 1 AS ok`.returnsRow({ ok: "pg/int4@1" }).build());
     const pingMs = Date.now() - startTime;
 
-    // Fetch collection info and document counts
-    const collections = await db.listCollections().toArray();
+    const tableCounters: Array<{ name: string; count: () => Promise<number> }> = [
+      { name: "users", count: async () => (await db.orm.public.User.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "sellers", count: async () => (await db.orm.public.Seller.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "portfolios", count: async () => (await db.orm.public.Portfolio.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "categories", count: async () => (await db.orm.public.Category.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "products", count: async () => (await db.orm.public.Product.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "orders", count: async () => (await db.orm.public.Order.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "inquiries", count: async () => (await db.orm.public.Inquiry.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "chat_sessions", count: async () => (await db.orm.public.ChatSession.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "chat_messages", count: async () => (await db.orm.public.ChatMessage.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "visitor_events", count: async () => (await db.orm.public.VisitorEvent.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "searches", count: async () => (await db.orm.public.Search.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "search_logs", count: async () => (await db.orm.public.SearchLog.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "otps", count: async () => (await db.orm.public.Otp.aggregate((a) => ({ c: a.count() }))).c },
+      { name: "platform_settings", count: async () => (await db.orm.public.PlatformSetting.aggregate((a) => ({ c: a.count() }))).c },
+    ];
+
     const collectionStats = await Promise.all(
-      collections.map(async (col) => {
+      tableCounters.map(async (t) => {
         try {
-          const count = await db.collection(col.name).countDocuments();
-          return { name: col.name, documentCount: count };
+          return { name: t.name, documentCount: await t.count() };
         } catch {
-          return { name: col.name, documentCount: 0 };
+          return { name: t.name, documentCount: 0 };
         }
       })
     );
@@ -39,27 +44,30 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       status: "CONNECTED",
-      databaseName: db.databaseName,
+      databaseName: "prisma-postgres",
       pingMs,
-      pingResult,
-      totalCollections: collections.length,
+      pingResult: { ok: 1 },
+      totalCollections: collectionStats.length,
       totalDocuments,
       collections: collectionStats,
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
     });
   } catch (error: any) {
     const pingMs = Date.now() - startTime;
-    return NextResponse.json({
-      success: false,
-      status: "DISCONNECTED",
-      error: error.message || "Failed to establish connection to MongoDB.",
-      pingMs,
-      troubleshooting: [
-        "Verify your DATABASE_URL in .env",
-        "Ensure your IP address is whitelisted in MongoDB Atlas Network Access (0.0.0.0/0)",
-        "Check database user permissions in MongoDB Atlas"
-      ],
-      timestamp: new Date().toISOString()
-    }, { status: 500 });
+    return NextResponse.json(
+      {
+        success: false,
+        status: "DISCONNECTED",
+        error: error.message || "Failed to establish connection to Prisma Postgres.",
+        pingMs,
+        troubleshooting: [
+          "Verify Prisma Postgres is provisioned in module.mjs / service.mjs",
+          "Ensure migrations have been planned and applied (`npx prisma migration plan` / `npx prisma db migrate`)",
+          "For local non-Composer runs, verify postgresql:// DATABASE_URL in .env",
+        ],
+        timestamp: new Date().toISOString(),
+      },
+      { status: 500 }
+    );
   }
 }

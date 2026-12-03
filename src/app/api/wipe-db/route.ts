@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import clientPromise from "@/lib/mongodb";
+import { getDb } from "@/prisma/db";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   return handleWipe();
@@ -11,38 +13,53 @@ export async function POST() {
 
 async function handleWipe() {
   try {
-    const client = await clientPromise;
-    if (!client) {
-      return NextResponse.json({ success: false, error: "Database client unavailable" }, { status: 500 });
-    }
-
-    const db = client.db();
-    const collections = await db.listCollections().toArray();
+    const db = getDb();
+    const tables = [
+      "chat_messages",
+      "chat_sessions",
+      "visitor_events",
+      "search_logs",
+      "searches",
+      "inquiries",
+      "orders",
+      "products",
+      "portfolios",
+      "sellers",
+      "categories",
+      "otps",
+      "platform_settings",
+      "users",
+    ] as const;
 
     const results: Record<string, number> = {};
     let totalDeleted = 0;
 
-    for (const col of collections) {
+    for (const table of tables) {
       try {
-        const res = await db.collection(col.name).deleteMany({});
-        results[col.name] = res.deletedCount;
-        totalDeleted += res.deletedCount;
-      } catch (err: any) {
-        results[col.name] = -1;
+        const res = await db.execute(
+          db.raw.sql`DELETE FROM "${table}"`.affectedCount().build()
+        );
+        results[table] = res.affectedRows ?? 0;
+        totalDeleted += res.affectedRows ?? 0;
+      } catch {
+        results[table] = -1;
       }
     }
 
     return NextResponse.json({
       success: true,
-      message: `Successfully wiped ${totalDeleted} total document(s) from MongoDB database '${db.databaseName}'.`,
-      databaseName: db.databaseName,
+      message: `Successfully wiped ${totalDeleted} total row(s) from Prisma Postgres.`,
+      databaseName: "prisma-postgres",
       totalDeleted,
-      collections: results
+      collections: results,
     });
   } catch (error: any) {
-    return NextResponse.json({
-      success: false,
-      error: error.message
-    }, { status: 500 });
+    return NextResponse.json(
+      {
+        success: false,
+        error: error.message,
+      },
+      { status: 500 }
+    );
   }
 }
