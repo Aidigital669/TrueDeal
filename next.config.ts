@@ -1,7 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   serverExternalPackages: [
+    "mongodb",
     "@crawlee/cheerio",
     "@crawlee/core",
     "crawlee",
