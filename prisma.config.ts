@@ -17,7 +17,7 @@ export default definePrismaConfig({
   }),
   composer: composer({
     entry: "./module.mjs",
-    extensions: [prismaCloud({ region: "ap-southeast-1" }), nodeBuild(), nextjsBuild()],
+    extensions: [prismaCloud({ region: "us-east-1" }), nodeBuild(), nextjsBuild()],
     state: prismaState(),
   }),
 });

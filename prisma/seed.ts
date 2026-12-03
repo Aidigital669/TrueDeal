@@ -36,6 +36,16 @@ function toDate(val: unknown, fallback = new Date()): Date {
   return Number.isNaN(d.getTime()) ? fallback : d;
 }
 
+async function runInBatches<T>(
+  items: T[],
+  batchSize: number,
+  fn: (item: T) => Promise<unknown>
+) {
+  for (let i = 0; i < items.length; i += batchSize) {
+    await Promise.all(items.slice(i, i + batchSize).map(fn));
+  }
+}
+
 async function main() {
   if (!fs.existsSync(BACKUP_PATH)) {
     throw new Error(
@@ -481,10 +491,10 @@ async function main() {
       });
     }
 
-    // 9. Bulk telemetry & search logs (upserted in batches via SQL builder or ORM)
+    // 9. Bulk telemetry & search logs (upserted in concurrent batches)
     const visitorEvents = cols.visitor_events || [];
-    for (const v of visitorEvents) {
-      await db.orm.public.VisitorEvent.upsert({
+    await runInBatches(visitorEvents, 20, (v) =>
+      db.orm.public.VisitorEvent.upsert({
         create: {
           id: String(v._id),
           visitorId: String(v.visitorId || ""),
@@ -504,13 +514,13 @@ async function main() {
           createdAt: toDate(v.createdAt),
         },
         update: {},
-      });
-    }
+      })
+    );
     console.log(`Pushed visitor_events: ${visitorEvents.length}`);
 
     const searches = cols.searches || [];
-    for (const s of searches) {
-      await db.orm.public.Search.upsert({
+    await runInBatches(searches, 20, (s) =>
+      db.orm.public.Search.upsert({
         create: {
           id: String(s._id),
           query: String(s.query || ""),
@@ -528,13 +538,13 @@ async function main() {
           createdAt: toDate(s.createdAt),
         },
         update: {},
-      });
-    }
+      })
+    );
     console.log(`Pushed searches: ${searches.length}`);
 
     const searchLogs = cols.search_logs || [];
-    for (const s of searchLogs) {
-      await db.orm.public.SearchLog.upsert({
+    await runInBatches(searchLogs, 20, (s) =>
+      db.orm.public.SearchLog.upsert({
         create: {
           id: String(s._id),
           query: String(s.query || ""),
@@ -552,8 +562,8 @@ async function main() {
           createdAt: toDate(s.createdAt),
         },
         update: {},
-      });
-    }
+      })
+    );
     console.log(`Pushed search_logs: ${searchLogs.length}`);
 
     console.log("\nAll MongoDB data pushed into Prisma Postgres successfully!");

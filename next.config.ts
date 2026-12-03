@@ -2,6 +2,16 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingExcludes: {
+    "*": [
+      "./scratch/**",
+      "./scraper/**",
+      "./migrations/**",
+      "./prisma/mongodb-backup.json",
+      "./test_*.ts",
+      "./wipe_atlas.cjs",
+    ],
+  },
   serverExternalPackages: [
     "@crawlee/cheerio",
     "@crawlee/core",

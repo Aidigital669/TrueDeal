@@ -55,3 +55,4 @@ console.error*
 .prisma-composer/
 .alchemy/
 /prisma/mongodb-backup.json
+.prisma/
