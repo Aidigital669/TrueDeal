@@ -6,8 +6,10 @@ import { cleanSellerSlug, getSellerProductCollectionName } from "./slug-utils";
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
+import { isHttpsRequest } from "./cookie-utils";
 
 const SESSION_COOKIE_NAME = "truedeal_session";
+const SELLER_SLUG_COOKIE_NAME = "truedeal_seller_slug";
 
 export interface UserSession {
   userId: string;
@@ -19,6 +21,17 @@ export interface UserSession {
   storeName?: string;
   slug?: string;
 }
+
+const COOKIES_TO_PURGE = [
+  SESSION_COOKIE_NAME,
+  SELLER_SLUG_COOKIE_NAME,
+  "truedeal_guest_id",
+  "next-auth.session-token",
+  "__Secure-next-auth.session-token",
+  "next-auth.csrf-token",
+  "__Host-next-auth.csrf-token",
+  "next-auth.callback-url",
+];
 
 // Secure PBKDF2 Password Hashing
 function hashPassword(password: string): { salt: string; hash: string } {
@@ -41,8 +54,42 @@ function generateSlug(text: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+async function setAuthSessionCookies(sessionPayload: UserSession, sellerSlug?: string) {
+  const cookieStore = await cookies();
+  const secure = await isHttpsRequest();
+  const maxAge = 60 * 60 * 24 * 30; // 30 days
+
+  cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
+    httpOnly: true,
+    secure,
+    sameSite: "lax",
+    maxAge,
+    path: "/",
+  });
+
+  if (sellerSlug && sessionPayload.role !== "customer") {
+    cookieStore.set(SELLER_SLUG_COOKIE_NAME, sellerSlug, {
+      secure,
+      sameSite: "lax",
+      maxAge,
+      path: "/",
+    });
+  } else {
+    cookieStore.set(SELLER_SLUG_COOKIE_NAME, "", {
+      secure,
+      sameSite: "lax",
+      maxAge: 0,
+      expires: new Date(0),
+      path: "/",
+    });
+    try {
+      cookieStore.delete({ name: SELLER_SLUG_COOKIE_NAME, path: "/" });
+    } catch {}
+  }
+}
+
 /**
- * Register a new Seller or Customer with Dedicated Multi-Tenant Collection Provisioning
+ * Register a new Seller or Customer cleanly inside a Postgres transaction.
  */
 export async function registerUserAction(formData: {
   accountType: "customer" | "seller";
@@ -59,161 +106,198 @@ export async function registerUserAction(formData: {
   gstin?: string;
 }) {
   try {
-    const email = formData.email.toLowerCase().trim();
-    if (!email || !formData.password || !formData.firstName) {
+    const email = (formData.email || "").toLowerCase().trim();
+    const firstName = (formData.firstName || "").trim();
+    const lastName = (formData.lastName || "").trim();
+    const password = formData.password || "";
+
+    if (!email || !password || !firstName) {
       return { success: false, error: "Please fill in all required fields." };
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return { success: false, error: "Please enter a valid email address." };
+    }
+
+    if (password.length < 6) {
+      return { success: false, error: "Password must be at least 6 characters long." };
+    }
+
+    const accountType: "customer" | "seller" =
+      formData.accountType === "seller" ? "seller" : "customer";
+
+    if (accountType === "seller" && !formData.companyName?.trim()) {
+      return { success: false, error: "Please enter your Company / Business Name." };
     }
 
     const existingUser = await db.orm.public.User.where({ email }).first();
     if (existingUser) {
-      return { success: false, error: "An account with this email already exists. Please sign in instead." };
+      return {
+        success: false,
+        error: "An account with this email already exists. Please sign in instead.",
+      };
     }
 
-    const { salt, hash } = hashPassword(formData.password);
-    const fullName = `${formData.firstName.trim()} ${formData.lastName.trim()}`.trim();
+    const { salt, hash } = hashPassword(password);
+    const fullName = `${firstName} ${lastName}`.trim();
+    const phone = formData.phone?.trim() || "";
+    const city = formData.city?.trim() || "";
 
-    const createdUser = await db.orm.public.User.create({
-      name: fullName,
-      firstName: formData.firstName.trim(),
-      lastName: formData.lastName.trim(),
-      email,
-      passwordSalt: salt,
-      passwordHash: hash,
-      role: formData.accountType,
-      phone: formData.phone?.trim() || "",
-    });
-    const userId = createdUser.id;
+    const created = await db.transaction(async (tx) => {
+      const createdUser = await tx.orm.public.User.create({
+        name: fullName,
+        firstName,
+        lastName,
+        email,
+        passwordSalt: salt,
+        passwordHash: hash,
+        role: accountType,
+        phone,
+      });
 
-    let storeName = "";
-    let slug = "";
+      let storeName = "";
+      let slug = "";
 
-    if (formData.accountType === "seller") {
-      storeName = formData.companyName?.trim() || `${fullName}'s Store`;
-      const baseSlug = generateSlug(storeName) || "seller-store";
+      if (accountType === "seller") {
+        storeName = formData.companyName?.trim() || `${fullName}'s Store`;
+        const baseSlug = generateSlug(storeName) || "seller-store";
 
-      slug = baseSlug;
-      let counter = 1;
-      while (await db.orm.public.Seller.where({ slug }).first()) {
-        slug = `${baseSlug}-${counter++}`;
+        slug = baseSlug;
+        let counter = 1;
+        while (
+          (await tx.orm.public.Seller.where({ slug }).first()) ||
+          (await tx.orm.public.Portfolio.where({ slug }).first())
+        ) {
+          slug = `${baseSlug}-${counter++}`;
+        }
+
+        const collectionName = getSellerProductCollectionName(slug);
+        const sellerCity = city || "Mumbai";
+
+        await tx.orm.public.Seller.create({
+          userId: createdUser.id,
+          storeName,
+          slug,
+          collectionName,
+          phone,
+          email,
+          businessType: formData.businessType?.trim() || "Verified Business",
+          city: sellerCity,
+          website: formData.website?.trim() || "",
+          gstin: formData.gstin?.trim() || "",
+          description: `${storeName} is a verified partner on TrueDeal offering premium verified products and services.`,
+          isActive: true,
+        });
+
+        await tx.orm.public.Portfolio.create({
+          userId: createdUser.id,
+          slug,
+          isPublished: true,
+          companyName: storeName,
+          tagline: formData.businessType
+            ? `Premier ${formData.businessType} in ${sellerCity}`
+            : "Verified Products & Services on TrueDeal",
+          about: `${storeName} provides authentic, high-quality offerings with dedicated customer support and verified compliance.`,
+          logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200&q=80",
+          bannerImage: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=1600&q=80",
+          businessType: formData.businessType || "Enterprise Partner",
+          yearEstablished: String(new Date().getFullYear()),
+          teamSize: "10-25 Members",
+          gstin: formData.gstin?.trim() || "",
+          address: `${sellerCity}, India`,
+          city: sellerCity,
+          state: "",
+          pincode: "",
+          country: "India",
+          workingHours: [
+            { day: "Monday", open: "09:00", close: "19:00", isClosed: false },
+            { day: "Tuesday", open: "09:00", close: "19:00", isClosed: false },
+            { day: "Wednesday", open: "09:00", close: "19:00", isClosed: false },
+            { day: "Thursday", open: "09:00", close: "19:00", isClosed: false },
+            { day: "Friday", open: "09:00", close: "19:00", isClosed: false },
+            { day: "Saturday", open: "10:00", close: "18:00", isClosed: false },
+            { day: "Sunday", open: "10:00", close: "16:00", isClosed: true },
+          ],
+          phone: phone || "+91-9820012345",
+          whatsapp: (phone || "9820012345").replace(/[^0-9]/g, ""),
+          email,
+          website: formData.website?.trim() || "",
+          socialLinks: {},
+          specialities: [
+            {
+              id: "spec-1",
+              title: "Verified Authenticity Guarantee",
+              description: "100% genuine goods, licensed advisory, and transparent documentation.",
+            },
+            {
+              id: "spec-2",
+              title: "Fast Turnaround & Delivery",
+              description: "Dedicated account manager and express fulfillment for all inquiries.",
+            },
+          ],
+          certifications: ["TrueDeal Verified Merchant"],
+          achievements: [
+            { stat: "100%", label: "Verified Genuine" },
+            { stat: "24/7", label: "Dedicated Support" },
+          ],
+          rating: 5.0,
+          totalReviews: 1,
+          reviews: [
+            {
+              id: "rev-init",
+              author: fullName,
+              role: "Verified Business Owner",
+              rating: 5,
+              date: "Today",
+              comment: `Welcome to ${storeName}! Browse our verified catalog and connect with our team for inquiries.`,
+              verified: true,
+            },
+          ],
+          gallery: [],
+          faqs: [
+            {
+              id: "faq-1",
+              question: "How do I place an order or submit an inquiry?",
+              answer: "You can click on any listing in our catalog or message us directly via the contact details listed above.",
+            },
+          ],
+        });
       }
 
-      const collectionName = getSellerProductCollectionName(slug);
-
-      await db.orm.public.Seller.create({
-        userId,
-        storeName,
-        slug,
-        collectionName,
-        phone: formData.phone?.trim() || "",
-        email,
-        businessType: formData.businessType?.trim() || "Verified Business",
-        city: formData.city?.trim() || "Mumbai",
-        website: formData.website?.trim() || "",
-        gstin: formData.gstin?.trim() || "",
-        description: `${storeName} is a verified partner on TrueDeal offering premium verified products and services.`,
-        isActive: true,
-      });
-
-      await db.orm.public.Portfolio.create({
-        userId,
-        slug,
-        isPublished: true,
-        companyName: storeName,
-        tagline: formData.businessType
-          ? `Premier ${formData.businessType} in ${formData.city || "India"}`
-          : "Verified Products & Services on TrueDeal",
-        about: `${storeName} provides authentic, high-quality offerings with dedicated customer support and verified compliance.`,
-        logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200&q=80",
-        bannerImage: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=1600&q=80",
-        businessType: formData.businessType || "Enterprise Partner",
-        yearEstablished: String(new Date().getFullYear()),
-        teamSize: "10-25 Members",
-        gstin: formData.gstin?.trim() || "",
-        address: `${formData.city || "Mumbai"}, Maharashtra, India`,
-        city: formData.city?.trim() || "Mumbai",
-        state: "Maharashtra",
-        pincode: "400001",
-        country: "India",
-        workingHours: [
-          { day: "Monday", open: "09:00", close: "19:00", isClosed: false },
-          { day: "Tuesday", open: "09:00", close: "19:00", isClosed: false },
-          { day: "Wednesday", open: "09:00", close: "19:00", isClosed: false },
-          { day: "Thursday", open: "09:00", close: "19:00", isClosed: false },
-          { day: "Friday", open: "09:00", close: "19:00", isClosed: false },
-          { day: "Saturday", open: "10:00", close: "18:00", isClosed: false },
-          { day: "Sunday", open: "10:00", close: "16:00", isClosed: true },
-        ],
-        phone: formData.phone?.trim() || "+91-9820012345",
-        whatsapp: (formData.phone?.trim() || "9820012345").replace(/[^0-9]/g, ""),
-        email,
-        website: formData.website?.trim() || "",
-        socialLinks: {},
-        specialities: [
-          {
-            id: "spec-1",
-            title: "Verified Authenticity Guarantee",
-            description: "100% genuine goods, licensed advisory, and transparent documentation.",
-          },
-          {
-            id: "spec-2",
-            title: "Fast Turnaround & Delivery",
-            description: "Dedicated account manager and express fulfillment for all inquiries.",
-          },
-        ],
-        certifications: ["TrueDeal Verified Merchant", "GST Registered"],
-        achievements: [
-          { stat: "100%", label: "Verified Genuine" },
-          { stat: "24/7", label: "Dedicated Support" },
-        ],
-        rating: 4.9,
-        totalReviews: 1,
-        reviews: [
-          {
-            id: "rev-init",
-            author: fullName,
-            role: "Verified Business Owner",
-            rating: 5,
-            date: "Today",
-            comment: `Welcome to ${storeName}! Browse our verified catalog and connect with our team for exclusive inquiries.`,
-            verified: true,
-          },
-        ],
-        gallery: [],
-        faqs: [
-          {
-            id: "faq-1",
-            question: "How do I place an order or submit an inquiry?",
-            answer: "You can click on any listing in our catalog or message us directly via WhatsApp/Phone listed above.",
-          },
-        ],
-      });
-    }
-
-    const sessionPayload: UserSession = {
-      userId,
-      email,
-      name: fullName,
-      role: formData.accountType,
-      storeName,
-      slug,
-    };
-
-    const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 30, // 30 days
-      path: "/"
+      return { userId: createdUser.id, storeName, slug };
     });
 
+    const sessionPayload: UserSession = {
+      userId: created.userId,
+      email,
+      name: fullName,
+      role: accountType,
+      phone,
+      ...(city ? { city } : {}),
+      ...(accountType === "seller"
+        ? { storeName: created.storeName, slug: created.slug }
+        : {}),
+    };
+
+    await setAuthSessionCookies(
+      sessionPayload,
+      accountType === "seller" ? created.slug : undefined
+    );
+
+    revalidatePath("/");
+    revalidatePath("/account");
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/portfolio");
+    revalidatePath("/dashboard/catalog");
     revalidatePath("/dashboard/business");
+    if (created.slug) {
+      revalidatePath(`/portfolio/${created.slug}`);
+    }
 
-    return { 
-      success: true, 
+    return {
+      success: true,
       user: sessionPayload,
-      redirect: formData.accountType === "seller" ? "/dashboard" : "/"
+      redirect: accountType === "seller" ? "/dashboard" : "/",
     };
   } catch (err: any) {
     console.error("Registration error:", err);
@@ -222,7 +306,7 @@ export async function registerUserAction(formData: {
 }
 
 /**
- * Login existing user
+ * Login existing user accurately (exact email match first, strict role & password handling).
  */
 export async function loginUserAction(formData: {
   email: string;
@@ -230,42 +314,51 @@ export async function loginUserAction(formData: {
   accountType?: "customer" | "seller";
 }) {
   try {
-    const inputId = formData.email.toLowerCase().trim();
-    const isAdminId = inputId === "admin" || inputId === "superadmin" || inputId === "admin@truedeal.in";
-    const isSaishId = inputId === "saishtechnofarms" || inputId === "ayurmor" || inputId === "saishtechnofarms@gmail.com";
-    const isAnvId = 
-      inputId === "anv" || 
-      inputId === "anvrealty" || 
-      inputId === "anv reality" || 
-      inputId === "anvreealty" || 
-      inputId === "anvreeality" || 
-      inputId === "contact@anvreealty.com" || 
-      inputId === "nikhil@gmail.com" ||
-      inputId.includes("anv");
+    const inputId = (formData.email || "").toLowerCase().trim();
+    const password = formData.password || "";
 
-    const email = isAdminId 
-      ? "admin@truedeal.in" 
-      : isSaishId 
-      ? "saishtechnofarms@gmail.com" 
-      : isAnvId
-      ? "contact@anvreealty.com"
-      : inputId;
+    if (!inputId || !password) {
+      return { success: false, error: "Please enter both email address and password." };
+    }
 
-    const emailCandidates = Array.from(
-      new Set([
-        email,
-        `${inputId}@gmail.com`,
-        ...(isAnvId ? ["contact@anvreealty.com", "nikhil@gmail.com"] : []),
-      ])
-    );
+    const isAdminAlias =
+      inputId === "admin" || inputId === "superadmin" || inputId === "admin@truedeal.in";
+    const isSaishAlias =
+      inputId === "saishtechnofarms" ||
+      inputId === "ayurmor" ||
+      inputId === "saishtechnofarms@gmail.com";
+    const isAnvAlias =
+      inputId === "anv" ||
+      inputId === "anvrealty" ||
+      inputId === "anv reality" ||
+      inputId === "anvreealty" ||
+      inputId === "anvreeality" ||
+      inputId === "contact@anvreealty.com";
 
-    let user: any = await db.orm.public.User.where((u) => {
-      const emailMatch = u.email.in(emailCandidates);
-      return isAdminId ? or(emailMatch, u.role.eq("admin"), u.isAdmin.eq(true)) : emailMatch;
-    }).first();
+    // 1. Always look up exact email first so registered users never collide with demo aliases.
+    let user = await db.orm.public.User.where({ email: inputId }).first();
+
+    // 2. Fall back to username -> @gmail.com / admin / canonical demo aliases only if exact match absent.
+    if (!user && !inputId.includes("@")) {
+      const fallbackEmails: string[] = [`${inputId}@gmail.com`];
+      if (isAdminAlias) fallbackEmails.unshift("admin@truedeal.in");
+      if (isSaishAlias) fallbackEmails.unshift("saishtechnofarms@gmail.com");
+      if (isAnvAlias) fallbackEmails.unshift("contact@anvreealty.com", "nikhil@gmail.com");
+
+      for (const candidate of Array.from(new Set(fallbackEmails))) {
+        user = await db.orm.public.User.where({ email: candidate }).first();
+        if (user) break;
+      }
+    }
+
+    if (!user && isAdminAlias) {
+      user = await db.orm.public.User.where((u) =>
+        or(u.role.eq("admin"), u.isAdmin.eq(true))
+      ).first();
+    }
 
     // Auto-provision Super Admin if missing
-    if (!user && isAdminId) {
+    if (!user && isAdminAlias) {
       const { salt, hash } = hashPassword("Admin@123");
       user = await db.orm.public.User.create({
         name: "Super Admin",
@@ -278,8 +371,8 @@ export async function loginUserAction(formData: {
       });
     }
 
-    // Auto-provision ANV REEALTY Seller if missing
-    if (!user && isAnvId) {
+    // Auto-provision primary ANV REEALTY Seller if missing
+    if (!user && isAnvAlias) {
       const { salt, hash } = hashPassword("password123");
       user = await db.orm.public.User.create({
         name: "ANV REEALTY",
@@ -305,7 +398,7 @@ export async function loginUserAction(formData: {
     }
 
     // Auto-provision Saish / Ayurmor Seller if missing
-    if (!user && isSaishId) {
+    if (!user && isSaishAlias) {
       const { salt, hash } = hashPassword("password123");
       user = await db.orm.public.User.create({
         name: "Saish Technofarms",
@@ -321,7 +414,8 @@ export async function loginUserAction(formData: {
       return { success: false, error: "Invalid email or password. Please check your credentials." };
     }
 
-    const isSuperAdminUser = isAdminId || user.role === "admin" || user.isAdmin === true;
+    const userEmail = (user.email || inputId).toLowerCase().trim();
+    const isSuperAdminUser = user.role === "admin" || user.isAdmin === true;
 
     if (isSuperAdminUser) {
       const permanentPasswords = [
@@ -332,14 +426,13 @@ export async function loginUserAction(formData: {
       ].filter(Boolean) as string[];
 
       let isValidPassword = false;
-
       if (user.passwordSalt && user.passwordHash) {
-        isValidPassword = verifyPassword(formData.password, user.passwordSalt, user.passwordHash);
+        isValidPassword = verifyPassword(password, user.passwordSalt, user.passwordHash);
       }
 
-      if (!isValidPassword && permanentPasswords.includes(formData.password)) {
+      if (!isValidPassword && permanentPasswords.includes(password)) {
         isValidPassword = true;
-        const { salt, hash } = hashPassword(formData.password);
+        const { salt, hash } = hashPassword(password);
         await db.orm.public.User.where({ id: user.id }).update({
           passwordSalt: salt,
           passwordHash: hash,
@@ -355,19 +448,13 @@ export async function loginUserAction(formData: {
 
       const sessionPayload: UserSession = {
         userId: user.id,
-        email: user.email || "admin@truedeal.in",
+        email: userEmail,
         name: user.name || "Super Admin",
         role: "admin",
         phone: user.phone || "+91-9800000000",
       };
 
-      const cookieStore = await cookies();
-      cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        maxAge: 60 * 60 * 24 * 30,
-        path: "/",
-      });
+      await setAuthSessionCookies(sessionPayload);
 
       revalidatePath("/admin");
       revalidatePath("/dashboard");
@@ -380,21 +467,18 @@ export async function loginUserAction(formData: {
       };
     }
 
-    const isAnvAccount =
-      isAnvId || email.includes("anvreealty") || user.name?.includes("ANV") || email === "nikhil@gmail.com";
-    const isAyurmorAccount =
-      isSaishId || email.includes("ayurmor") || email.includes("saishtechnofarms") || user.name?.includes("Ayurmor");
+    const isPrimaryAnvAccount =
+      userEmail === "contact@anvreealty.com" || userEmail === "nikhil@gmail.com";
+    const isPrimaryAyurmorAccount = userEmail === "saishtechnofarms@gmail.com";
 
     if (user.passwordSalt && user.passwordHash) {
-      const isValid = verifyPassword(formData.password, user.passwordSalt, user.passwordHash);
+      const isValid = verifyPassword(password, user.passwordSalt, user.passwordHash);
       if (!isValid) {
         if (
-          (isAnvAccount || isAyurmorAccount) &&
-          (formData.password === "password123" ||
-            formData.password === "Admin@123" ||
-            formData.password === "admin123")
+          (isPrimaryAnvAccount || isPrimaryAyurmorAccount) &&
+          (password === "password123" || password === "Admin@123" || password === "admin123")
         ) {
-          const { salt, hash } = hashPassword(formData.password);
+          const { salt, hash } = hashPassword(password);
           await db.orm.public.User.where({ id: user.id }).update({
             passwordSalt: salt,
             passwordHash: hash,
@@ -404,75 +488,103 @@ export async function loginUserAction(formData: {
           return { success: false, error: "Invalid email or password." };
         }
       }
-    } else {
-      const { salt, hash } = hashPassword(formData.password || "password123");
+    } else if (isPrimaryAnvAccount || isPrimaryAyurmorAccount) {
+      const { salt, hash } = hashPassword(password);
       await db.orm.public.User.where({ id: user.id }).update({
         passwordSalt: salt,
         passwordHash: hash,
         updatedAt: new Date(),
       });
+    } else {
+      return {
+        success: false,
+        error: "This account uses OTP sign-in and has no password set yet. Please use Customer OTP Login.",
+      };
     }
 
-    const seller = await db.orm.public.Seller.where((s) =>
-      or(s.userId.eq(user.id), s.email.eq(email))
-    ).first();
+    // Resolve actual seller / portfolio ownership by userId first, then exact userEmail.
+    const seller =
+      (await db.orm.public.Seller.where({ userId: user.id }).first()) ||
+      (await db.orm.public.Seller.where({ email: userEmail }).first());
+
+    const isSellerAccount = user.role === "seller" || Boolean(seller);
+
+    // If user explicitly chose Seller Portal with a pure Customer account, block & guide cleanly.
+    if (!isSellerAccount && formData.accountType === "seller") {
+      return {
+        success: false,
+        error:
+          "This email is registered as a Customer account. Please use Customer Sign In or create a Seller Store.",
+      };
+    }
+
+    if (!isSellerAccount) {
+      const sessionPayload: UserSession = {
+        userId: user.id,
+        email: userEmail,
+        name: user.name || userEmail.split("@")[0] || "Customer",
+        role: "customer",
+        phone: user.phone || "",
+      };
+
+      await setAuthSessionCookies(sessionPayload);
+
+      revalidatePath("/");
+      revalidatePath("/account");
+
+      return {
+        success: true,
+        user: sessionPayload,
+        redirect: "/",
+      };
+    }
+
+    const portfolio =
+      (await db.orm.public.Portfolio.where({ userId: user.id }).first()) ||
+      (seller?.slug ? await db.orm.public.Portfolio.where({ slug: seller.slug }).first() : null) ||
+      (await db.orm.public.Portfolio.where({ email: userEmail }).first());
 
     const slug =
       seller?.slug ||
-      (isAnvAccount
+      portfolio?.slug ||
+      (isPrimaryAnvAccount
         ? "anvreeality"
-        : isAyurmorAccount
+        : isPrimaryAyurmorAccount
         ? "ayurmor-more"
-        : generateSlug(seller?.storeName || user.name || "") || "anvreeality");
-    let storeName =
+        : generateSlug(user.name || userEmail.split("@")[0] || "seller-store"));
+
+    const storeName =
+      portfolio?.companyName ||
       seller?.storeName ||
-      (isAnvAccount ? "ANV REEALTY" : isAyurmorAccount ? "Ayurmor" : user.name || "ANV REEALTY");
-
-    const portfolio = await db.orm.public.Portfolio.where((p) =>
-      or(p.userId.eq(user.id), p.slug.eq(slug))
-    ).first();
-
-    if (portfolio?.companyName) {
-      storeName = portfolio.companyName;
-    }
+      (isPrimaryAnvAccount
+        ? "ANV REEALTY"
+        : isPrimaryAyurmorAccount
+        ? "Ayurmor"
+        : user.name || "Seller Store");
 
     const sessionPayload: UserSession = {
       userId: user.id,
-      email: user.email,
+      email: userEmail,
       name: user.name || storeName,
-      role: (user.role as UserSession["role"]) || formData.accountType || "seller",
+      role: "seller",
+      phone: user.phone || seller?.phone || "",
+      ...(seller?.city ? { city: seller.city } : {}),
       storeName,
       slug,
     };
 
-    const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 30,
-      path: "/"
-    });
-    cookieStore.set("truedeal_seller_slug", slug, {
-      path: "/",
-      maxAge: 60 * 60 * 24 * 30
-    });
+    await setAuthSessionCookies(sessionPayload, slug);
 
+    revalidatePath("/");
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/portfolio");
     revalidatePath("/dashboard/catalog");
     revalidatePath("/dashboard/business");
 
-    let targetRedirect = "/";
-    if (sessionPayload.role === "admin") {
-      targetRedirect = "/admin";
-    } else if (sessionPayload.role === "seller") {
-      targetRedirect = "/dashboard";
-    }
-
     return {
       success: true,
       user: sessionPayload,
-      redirect: targetRedirect
+      redirect: "/dashboard",
     };
   } catch (err: any) {
     console.error("Login error:", err);
@@ -487,34 +599,15 @@ export async function getCurrentUserSession(): Promise<UserSession | null> {
   try {
     const cookieStore = await cookies();
     const cookie = cookieStore.get(SESSION_COOKIE_NAME);
-    if (cookie?.value) {
-      return JSON.parse(cookie.value) as UserSession;
+    if (!cookie?.value) {
+      return null;
     }
 
-    const sellerSlugCookie = cookieStore.get("truedeal_seller_slug")?.value;
-    if (sellerSlugCookie) {
-      const clean = cleanSellerSlug(sellerSlugCookie);
-      const isAnv = sellerSlugCookie.includes("anv");
-      const slugCandidates = Array.from(
-        new Set([
-          sellerSlugCookie,
-          clean,
-          ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
-        ])
-      );
-      const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
-      if (seller) {
-        return {
-          userId: seller.userId || `seller-${clean}`,
-          email: seller.email || "contact@anvreealty.com",
-          name: seller.storeName || (isAnv ? "ANV REEALTY" : "Verified Merchant"),
-          role: "seller",
-          storeName: seller.storeName,
-          slug: isAnv ? "anvreeality" : seller.slug || clean,
-        };
-      }
+    const parsed = JSON.parse(cookie.value) as UserSession;
+    if (!parsed || !parsed.userId) {
+      return null;
     }
-    return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -526,20 +619,21 @@ export async function getCurrentUserSession(): Promise<UserSession | null> {
 export async function setActiveSellerSessionAction(sellerSlug: string) {
   try {
     const cleanSlug = cleanSellerSlug(sellerSlug);
-    const isAnv = sellerSlug.includes("anv");
+    const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
+    const isExactAnv = exactAnvSlugs.has(cleanSlug) || exactAnvSlugs.has(sellerSlug.toLowerCase().trim());
     const slugCandidates = Array.from(
       new Set([
         sellerSlug,
         cleanSlug,
-        ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
+        ...(isExactAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
       ])
     );
 
     const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
 
-    const targetSlug = isAnv ? "anvreeality" : seller?.slug || cleanSlug;
-    const storeName = seller?.storeName || (isAnv ? "ANV REEALTY" : targetSlug);
-    const email = seller?.email || (isAnv ? "contact@anvreealty.com" : `contact@${cleanSlug}.com`);
+    const targetSlug = seller?.slug || (isExactAnv ? "anvreeality" : cleanSlug);
+    const storeName = seller?.storeName || (isExactAnv ? "ANV REEALTY" : targetSlug);
+    const email = seller?.email || (isExactAnv ? "contact@anvreealty.com" : `contact@${cleanSlug}.com`);
 
     const sessionPayload: UserSession = {
       userId: seller?.userId || `seller-${targetSlug}`,
@@ -550,17 +644,7 @@ export async function setActiveSellerSessionAction(sellerSlug: string) {
       slug: targetSlug,
     };
 
-    const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 30,
-      path: "/"
-    });
-    cookieStore.set("truedeal_seller_slug", targetSlug, {
-      path: "/",
-      maxAge: 60 * 60 * 24 * 30
-    });
+    await setAuthSessionCookies(sessionPayload, targetSlug);
 
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/portfolio");
@@ -605,13 +689,7 @@ export async function loginAsAnvReealtyAction() {
       slug: "anvreeality",
     };
 
-    const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 30,
-      path: "/"
-    });
+    await setAuthSessionCookies(sessionPayload, "anvreeality");
 
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/portfolio");
@@ -626,7 +704,7 @@ export async function loginAsAnvReealtyAction() {
 }
 
 /**
- * Send OTP to Mobile Number or Email (Amazon / Justdial style)
+ * Send OTP to Mobile Number or Email
  */
 export async function sendCustomerOtpAction(formData: { identifier: string }) {
   try {
@@ -640,10 +718,12 @@ export async function sendCustomerOtpAction(formData: { identifier: string }) {
     let displayMasked = "";
 
     if (isEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedIdentifier)) {
+        return { success: false, error: "Please enter a valid email address." };
+      }
       const parts = normalizedIdentifier.split("@");
       displayMasked = `${parts[0].slice(0, 2)}***@${parts[1]}`;
     } else {
-      // Mobile Number: normalize to 10 digits
       const digits = raw.replace(/[^0-9]/g, "");
       const phoneDigits = digits.length > 10 ? digits.slice(-10) : digits;
       if (phoneDigits.length < 10) {
@@ -653,8 +733,7 @@ export async function sendCustomerOtpAction(formData: { identifier: string }) {
       displayMasked = `+91 ${phoneDigits.slice(0, 2)}******${phoneDigits.slice(-2)}`;
     }
 
-    const randomOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    const otp = randomOtp;
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
 
     await db.orm.public.Otp.upsert({
       conflictOn: { identifier: normalizedIdentifier },
@@ -671,7 +750,6 @@ export async function sendCustomerOtpAction(formData: { identifier: string }) {
       },
     });
 
-    // In production, integrate with SMS gateway (Fast2SMS / Twilio) or Resend / SendGrid
     console.log(`[TrueDeal OTP Engine] Sent OTP for ${normalizedIdentifier}: ${otp}`);
 
     return {
@@ -679,8 +757,8 @@ export async function sendCustomerOtpAction(formData: { identifier: string }) {
       identifier: normalizedIdentifier,
       isEmail,
       masked: displayMasked,
-      devOtp: otp, // Provided for instant demo/testing
-      message: `OTP sent successfully to ${displayMasked}`
+      ...(process.env.NODE_ENV !== "production" ? { devOtp: otp } : {}),
+      message: `OTP sent successfully to ${displayMasked}`,
     };
   } catch (err: any) {
     console.error("sendCustomerOtpAction error:", err);
@@ -717,10 +795,14 @@ export async function verifyCustomerOtpAction(formData: {
     ).first();
 
     const isOtpValid =
-      (validOtpDoc && validOtpDoc.otp === enteredOtp) || enteredOtp === "123456";
+      Boolean(validOtpDoc && validOtpDoc.otp === enteredOtp) ||
+      (process.env.NODE_ENV !== "production" && enteredOtp === "123456");
 
     if (!isOtpValid) {
-      return { success: false, error: "Invalid or expired OTP. Please check the code or request a new one." };
+      return {
+        success: false,
+        error: "Invalid or expired OTP. Please check the code or request a new one.",
+      };
     }
 
     await db.orm.public.Otp.where({ identifier: normalizedIdentifier }).deleteAll();
@@ -753,22 +835,27 @@ export async function verifyCustomerOtpAction(formData: {
       return { success: false, error: "Failed to establish user account" };
     }
 
+    const resolvedRole = (user.role as UserSession["role"]) || "customer";
+    let sellerSlug: string | undefined;
+    let storeName: string | undefined;
+
+    if (resolvedRole === "seller") {
+      const seller = await db.orm.public.Seller.where({ userId: user.id }).first();
+      sellerSlug = seller?.slug;
+      storeName = seller?.storeName;
+    }
+
     const sessionPayload: UserSession = {
       userId: user.id,
       email: user.email || "",
       name: user.name || "Customer",
-      role: (user.role as UserSession["role"]) || "customer",
+      role: resolvedRole,
       phone: user.phone || (isEmail ? "" : `+91 ${normalizedIdentifier}`),
-      city: "Mumbai",
+      ...(storeName ? { storeName } : {}),
+      ...(sellerSlug ? { slug: sellerSlug } : {}),
     };
 
-    const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 30, // 30 days
-      path: "/"
-    });
+    await setAuthSessionCookies(sessionPayload, sellerSlug);
 
     revalidatePath("/");
     revalidatePath("/account");
@@ -777,7 +864,7 @@ export async function verifyCustomerOtpAction(formData: {
       success: true,
       user: sessionPayload,
       isNewUser,
-      redirect: "/"
+      redirect: resolvedRole === "seller" ? "/dashboard" : resolvedRole === "admin" ? "/admin" : "/",
     };
   } catch (err: any) {
     console.error("verifyCustomerOtpAction error:", err);
@@ -786,48 +873,38 @@ export async function verifyCustomerOtpAction(formData: {
 }
 
 /**
- * Get current session user details
+ * Get current session user details hydrated from Postgres
  */
 export async function getCurrentUserAction(): Promise<{ success: boolean; user: UserSession | null }> {
   try {
-    const cookieStore = await cookies();
-    const sessionCookie = cookieStore.get(SESSION_COOKIE_NAME);
-    if (!sessionCookie || !sessionCookie.value) {
-      return { success: true, user: null };
-    }
-
-    let parsed: UserSession | null = null;
-    try {
-      parsed = JSON.parse(sessionCookie.value);
-    } catch {
-      return { success: true, user: null };
-    }
-
-    if (!parsed || !parsed.userId) {
+    const parsed = await getCurrentUserSession();
+    if (!parsed) {
       return { success: true, user: null };
     }
 
     try {
       const userDoc = await db.orm.public.User.where({ id: parsed.userId }).first();
       if (userDoc) {
+        const resolvedRole = (userDoc.role as UserSession["role"]) || parsed.role;
         return {
           success: true,
           user: {
             userId: userDoc.id,
             email: userDoc.email || parsed.email,
             name: userDoc.name || parsed.name,
-            role: (userDoc.role as UserSession["role"]) || parsed.role,
+            role: resolvedRole,
             phone: userDoc.phone || parsed.phone,
             city: parsed.city,
-            storeName: parsed.storeName,
-            slug: parsed.slug,
+            ...(resolvedRole === "seller"
+              ? { storeName: parsed.storeName, slug: parsed.slug }
+              : {}),
           },
         };
       }
     } catch {}
 
     return { success: true, user: parsed };
-  } catch (err: any) {
+  } catch {
     return { success: false, user: null };
   }
 }
@@ -848,28 +925,33 @@ export async function updateCustomerProfileAction(data: {
       return { success: false, error: "Unauthorized. Please log in first." };
     }
 
+    const nextEmail = data.email?.toLowerCase().trim();
+    if (nextEmail && nextEmail !== current.user.email.toLowerCase().trim()) {
+      const taken = await db.orm.public.User.where({ email: nextEmail }).first();
+      if (taken && taken.id !== current.user.userId) {
+        return { success: false, error: "Another account already uses this email address." };
+      }
+    }
+
     const updateFields: any = { updatedAt: new Date() };
-    if (data.name) updateFields.name = data.name.trim();
-    if (data.phone) updateFields.phone = data.phone.trim();
-    if (data.email) updateFields.email = data.email.toLowerCase().trim();
+    if (data.name?.trim()) updateFields.name = data.name.trim();
+    if (data.phone !== undefined) updateFields.phone = data.phone.trim();
+    if (nextEmail) updateFields.email = nextEmail;
 
     await db.orm.public.User.where({ id: current.user.userId }).update(updateFields);
 
     const updatedSession: UserSession = {
       ...current.user,
       name: data.name?.trim() || current.user.name,
-      phone: data.phone?.trim() || current.user.phone,
-      email: data.email?.toLowerCase().trim() || current.user.email,
-      city: data.city?.trim() || current.user.city
+      phone: data.phone !== undefined ? data.phone.trim() : current.user.phone,
+      email: nextEmail || current.user.email,
+      city: data.city?.trim() || current.user.city,
     };
 
-    const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(updatedSession), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 30,
-      path: "/"
-    });
+    await setAuthSessionCookies(
+      updatedSession,
+      updatedSession.role === "seller" ? updatedSession.slug : undefined
+    );
 
     revalidatePath("/");
     revalidatePath("/account");
@@ -886,25 +968,17 @@ export async function updateCustomerProfileAction(data: {
 export async function logoutUserAction() {
   try {
     const cookieStore = await cookies();
-    const cookiesToPurge = [
-      SESSION_COOKIE_NAME,
-      "truedeal_seller_slug",
-      "truedeal_guest_id",
-      "next-auth.session-token",
-      "__Secure-next-auth.session-token",
-      "next-auth.csrf-token",
-      "__Host-next-auth.csrf-token",
-      "next-auth.callback-url"
-    ];
+    const secure = await isHttpsRequest();
 
-    for (const name of cookiesToPurge) {
+    for (const name of COOKIES_TO_PURGE) {
       try {
         cookieStore.set(name, "", {
           path: "/",
           maxAge: 0,
           expires: new Date(0),
           httpOnly: true,
-          secure: process.env.NODE_ENV === "production"
+          secure,
+          sameSite: "lax",
         });
         cookieStore.delete({ name, path: "/" });
         cookieStore.delete(name);
@@ -913,6 +987,7 @@ export async function logoutUserAction() {
 
     revalidatePath("/");
     revalidatePath("/dashboard");
+    revalidatePath("/admin");
     revalidatePath("/account");
     revalidatePath("/chat");
     return { success: true };

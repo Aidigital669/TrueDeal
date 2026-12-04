@@ -5,6 +5,7 @@ import { getCurrentUserSession } from "@/lib/auth-actions";
 import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
+import { isHttpsRequest } from "./cookie-utils";
 
 export interface UserSettingsData {
   firstName: string;
@@ -193,7 +194,8 @@ export async function updateProfileSettings(data: {
       };
       cookieStore.set("truedeal_session", JSON.stringify(updatedSession), {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: await isHttpsRequest(),
+        sameSite: "lax",
         maxAge: 60 * 60 * 24 * 30,
         path: "/",
       });

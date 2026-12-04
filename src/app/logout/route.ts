@@ -9,10 +9,21 @@ const COOKIES_TO_PURGE = [
   "__Secure-next-auth.session-token",
   "next-auth.csrf-token",
   "__Host-next-auth.csrf-token",
-  "next-auth.callback-url"
+  "next-auth.callback-url",
 ];
 
+function getSafeRedirect(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
+    return "/login";
+  }
+  return raw;
+}
+
 export async function GET(request: NextRequest) {
+  const isHttps =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "https" ||
+    request.nextUrl.protocol === "https:";
+
   const cookieStore = await cookies();
   for (const name of COOKIES_TO_PURGE) {
     try {
@@ -21,23 +32,25 @@ export async function GET(request: NextRequest) {
         maxAge: 0,
         expires: new Date(0),
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production"
+        secure: isHttps,
+        sameSite: "lax",
       });
       cookieStore.delete({ name, path: "/" });
       cookieStore.delete(name);
     } catch {}
   }
 
-  const { searchParams } = new URL(request.url);
-  const redirectTo = searchParams.get("redirect") || "/login";
+  const redirectTo = getSafeRedirect(request.nextUrl.searchParams.get("redirect"));
   const response = NextResponse.redirect(new URL(redirectTo, request.url));
 
-  // Explicitly add Set-Cookie headers with maxAge: 0 to force browser eviction
   for (const name of COOKIES_TO_PURGE) {
     response.cookies.set(name, "", {
       path: "/",
       maxAge: 0,
-      expires: new Date(0)
+      expires: new Date(0),
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: "lax",
     });
   }
 

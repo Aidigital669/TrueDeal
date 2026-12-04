@@ -61,7 +61,7 @@ export default function AdminAnalyticsPage() {
       <div className="flex items-center justify-between px-4 py-2 bg-emerald-950/40 border border-emerald-800/50 rounded-2xl text-xs">
         <div className="flex items-center gap-2 text-emerald-300 font-semibold">
           <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>100% Real Live Database Data — Connected to MongoDB Atlas (<code className="text-emerald-200">visitor_events</code> &amp; <code className="text-emerald-200">search_logs</code>)</span>
+          <span>100% Real Live Database Data — Connected to Prisma Postgres (<code className="text-emerald-200">visitor_events</code> &amp; <code className="text-emerald-200">search_logs</code>)</span>
         </div>
         <span className="text-[11px] text-emerald-400 font-mono hidden sm:inline">
           Last Sync: {data?.lastTelemetrySync ? new Date(data.lastTelemetrySync).toLocaleTimeString("en-IN") : "Just now"}
@@ -123,7 +123,7 @@ export default function AdminAnalyticsPage() {
       {loading ? (
         <div className="py-24 flex flex-col items-center justify-center gap-2 text-gray-400">
           <Loader2 className="w-7 h-7 animate-spin text-indigo-500" />
-          <span className="text-xs font-bold">Querying Real Telemetry from MongoDB Atlas...</span>
+          <span className="text-xs font-bold">Querying Real Telemetry from Prisma Postgres...</span>
         </div>
       ) : (
         <>

@@ -35,16 +35,19 @@ export default function SellerHeader({
     });
   }, []);
 
-  const isAnv = !session || session?.slug === "anv-reealty" || session?.slug === "anvreeality" || session?.email === "contact@anvreealty.com" || session?.storeName?.includes("ANV");
-  const storeDisplayName = session?.storeName || session?.name || (isAnv ? "ANV REEALTY" : "ANV REEALTY");
+  const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
+  const isAnv =
+    Boolean(session?.slug && exactAnvSlugs.has(session.slug)) ||
+    session?.email === "contact@anvreealty.com";
+  const storeDisplayName = session?.storeName || session?.name || "Seller Portal";
   const initials = storeDisplayName
     .split(" ")
     .filter(Boolean)
     .slice(0, 2)
     .map(w => w[0]?.toUpperCase() || "")
-    .join("") || "AR";
-  const sellerEmail = session?.email || "contact@anvreealty.com";
-  const portfolioSlug = session?.slug || "anvreeality";
+    .join("") || "TD";
+  const sellerEmail = session?.email || "";
+  const portfolioSlug = session?.slug || "";
 
   // Search State
   const [searchQuery, setSearchQuery] = useState("");
@@ -248,7 +251,7 @@ export default function SellerHeader({
 
                   <div className="flex items-center justify-between p-2 rounded-lg bg-gray-50">
                     <span className="font-medium text-gray-600">Database Security</span>
-                    <span className="font-bold text-emerald-700">Atlas TLS 256-bit</span>
+                    <span className="font-bold text-emerald-700">Prisma TLS 256-bit</span>
                   </div>
                 </div>
 

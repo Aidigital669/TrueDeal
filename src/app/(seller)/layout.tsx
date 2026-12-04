@@ -2,13 +2,14 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { 
   LayoutDashboard, Store, Box, LineChart, Settings, FolderPlus, 
-  Zap, LifeBuoy, LogOut, PanelLeftClose, PanelLeftOpen, X 
+  Zap, LifeBuoy, LogOut, PanelLeftClose, PanelLeftOpen, X, Loader2
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SellerHeader from "@/components/layout/SellerHeader";
+import { getCurrentUserAction } from "@/lib/auth-actions";
 
 export default function SellerLayout({
   children,
@@ -16,12 +17,52 @@ export default function SellerLayout({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
 
   useEffect(() => {
     setIsMobileDrawerOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    let active = true;
+    async function verifySeller() {
+      try {
+        const res = await getCurrentUserAction();
+        if (!active) return;
+        const role = res.user?.role;
+        if (!res.success || !res.user || (role !== "seller" && role !== "admin")) {
+          const target = pathname?.startsWith("/dashboard") ? pathname : "/dashboard";
+          router.replace(`/login?type=seller&redirect=${encodeURIComponent(target)}`);
+          return;
+        }
+      } catch {
+        if (active) {
+          router.replace("/login?type=seller&redirect=/dashboard");
+          return;
+        }
+      } finally {
+        if (active) setIsCheckingAuth(false);
+      }
+    }
+    verifySeller();
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center font-sans">
+        <div className="flex items-center gap-2.5 text-xs font-bold text-indigo-600 bg-white px-5 py-3.5 rounded-2xl shadow-sm border border-gray-200">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          <span>Verifying Seller Portal Session...</span>
+        </div>
+      </div>
+    );
+  }
 
   const navItems: { name: string; href: string; icon: any; badge?: boolean }[] = [
     { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },

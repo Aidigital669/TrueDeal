@@ -150,7 +150,7 @@ export default function BusinessPage() {
             <ShieldCheck className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
             <div className="text-xs text-gray-600 font-medium">
               <strong className="block text-gray-900 font-bold mb-0.5">Database Synced</strong>
-              All changes are stored in your MongoDB database and synced across your catalog and public portfolio.
+              All changes are stored in your Prisma Postgres database and synced across your catalog and public portfolio.
             </div>
           </div>
         </div>

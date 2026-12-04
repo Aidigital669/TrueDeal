@@ -171,6 +171,15 @@ export function Header({
                   </div>
 
                   <div className="space-y-0.5 text-xs font-bold text-gray-700">
+                    <Link
+                      href="/account"
+                      onClick={() => setIsUserMenuOpen(false)}
+                      className="w-full text-left flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-gray-100 transition-colors"
+                    >
+                      <User className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>My Account & Profile</span>
+                    </Link>
+
                     {currentUser.role === "admin" && (
                       <Link
                         href="/admin"

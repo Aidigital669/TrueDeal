@@ -44,11 +44,15 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       status: "CONNECTED",
+      engine: "Prisma 8 (PostgreSQL)",
       databaseName: "prisma-postgres",
       pingMs,
       pingResult: { ok: 1 },
+      totalTables: collectionStats.length,
       totalCollections: collectionStats.length,
+      totalRows: totalDocuments,
       totalDocuments,
+      tables: collectionStats,
       collections: collectionStats,
       timestamp: new Date().toISOString(),
     });

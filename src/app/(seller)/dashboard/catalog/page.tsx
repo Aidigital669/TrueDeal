@@ -1,12 +1,15 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { Search, Sparkles, Globe, Store, Pencil, Trash2, Plus, ArrowDownToLine, Loader2, Inbox, Package, FileUp, Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { getProducts, deleteProduct, clearAllProductsAction } from "./actions";
 
-export default function CatalogPage() {
+function CatalogContent() {
+  const searchParams = useSearchParams();
+  const sellerParam = searchParams.get("seller") || searchParams.get("sellerSlug") || undefined;
   const [products, setProducts] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
@@ -25,6 +28,7 @@ export default function CatalogPage() {
         filter,
         page,
         limit: 50,
+        sellerSlug: sellerParam,
       });
       if (res.success && res.products) {
         setProducts(res.products);
@@ -69,7 +73,7 @@ export default function CatalogPage() {
     }, 300);
 
     return () => clearTimeout(delayDebounce);
-  }, [search, filter, page]);
+  }, [search, filter, page, sellerParam]);
 
   // Reset page when filter or search changes
   useEffect(() => {
@@ -268,6 +272,21 @@ export default function CatalogPage() {
       )}
 
     </div>
+  );
+}
+
+export default function CatalogPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-20 flex items-center justify-center text-xs font-bold text-indigo-600 gap-2">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          <span>Loading Catalog...</span>
+        </div>
+      }
+    >
+      <CatalogContent />
+    </Suspense>
   );
 }
 

@@ -62,34 +62,60 @@ export async function POST(req: NextRequest) {
     if (action === "commit_items" && Array.isArray(items)) {
       const { db } = await import("@/prisma/db");
       const { cleanSellerSlug } = await import("@/lib/slug-utils");
-      const cleanSlug = cleanSellerSlug(sellerSlug || "default");
+      const { revalidatePath } = await import("next/cache");
+      const cleanSlug = cleanSellerSlug(sellerSlug || "anvreeality");
       let savedCount = 0;
 
       for (const item of items) {
         const now = new Date();
+        const title = String(item.title || "Untitled Catalog Item").trim();
+        const priceNum = Number(item.price) || 0;
+        const origPriceNum =
+          item.originalPrice !== undefined && item.originalPrice !== null
+            ? Number(item.originalPrice) || null
+            : null;
+        const primaryImg =
+          item.primaryImage ||
+          item.image ||
+          (Array.isArray(item.images) ? item.images[0] : null) ||
+          null;
+        const normalizedImages =
+          Array.isArray(item.images) && item.images.length > 0
+            ? item.images.map((img: any, i: number) =>
+                typeof img === "string" ? { url: img, isPrimary: i === 0 } : img
+              )
+            : primaryImg
+            ? [{ url: primaryImg, isPrimary: true }]
+            : [];
+
         const doc = {
-          title: item.title,
+          title,
+          name: title,
           brand: item.brand || "Verified Brand",
           category: item.category || "General Catalog",
-          price: Number(item.price) || 0,
-          originalPrice: item.originalPrice ? Number(item.originalPrice) : null,
+          price: priceNum,
+          originalPrice: origPriceNum,
           discount: item.discount ?? null,
           description: item.description ?? null,
+          shortDesc: item.description ?? title,
           sku: item.sku ?? null,
-          specs: item.specs || [],
-          aiKeywords: item.aiKeywords || [],
-          primaryImage: item.primaryImage ?? null,
-          images: [{ url: item.primaryImage, isPrimary: true }],
-          inventory: item.inventory || 25,
+          specs: Array.isArray(item.specs) ? item.specs : [],
+          aiKeywords: Array.isArray(item.aiKeywords) ? item.aiKeywords : [title],
+          image: primaryImg,
+          primaryImage: primaryImg,
+          images: normalizedImages,
+          inventory: Math.round(Number(item.inventory ?? 25)) || 25,
           inStock: item.inStock !== false,
+          isActive: true,
           sellerSlug: cleanSlug,
+          portfolioSlug: cleanSlug,
           sourceType: "pdf_scraper",
           sourceDocument: filename || "manual_commit.pdf",
           updatedAt: now,
         };
 
         const existing = await db.orm.public.Product.where({
-          title: item.title,
+          title,
           sellerSlug: cleanSlug,
         }).first();
 
@@ -100,6 +126,10 @@ export async function POST(req: NextRequest) {
         }
         savedCount++;
       }
+
+      revalidatePath("/dashboard/catalog");
+      revalidatePath("/dashboard");
+      revalidatePath("/connect");
 
       return NextResponse.json({
         success: true,

@@ -55,10 +55,10 @@ export default function AdminDatabasePage() {
         <div>
           <h1 className="text-2xl font-black text-white tracking-tight flex items-center gap-2">
             <Database className="w-6 h-6 text-emerald-400" />
-            MongoDB Atlas Telemetry & Health Center
+            Prisma Postgres Telemetry & Health Center
           </h1>
           <p className="text-xs text-gray-400 mt-1">
-            Real-time multi-tenant database connection metrics, collection partitions, and maintenance utilities.
+            Real-time PostgreSQL database connection metrics, table partitions, and maintenance utilities.
           </p>
         </div>
 
@@ -90,7 +90,7 @@ export default function AdminDatabasePage() {
             <span className="text-xl font-black text-white">{dbData?.status || "HEALTHY"}</span>
           </div>
           <p className="text-[11px] text-emerald-400 font-mono mt-1">
-            Atlas MongoDB Cluster Online
+            Prisma Postgres Managed Cluster Online
           </p>
         </div>
 
@@ -107,7 +107,7 @@ export default function AdminDatabasePage() {
         <div className="bg-[#0f1118] border border-gray-800 rounded-3xl p-5 shadow-xl">
           <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Database Name</span>
           <div className="mt-2 text-2xl font-black text-indigo-400 font-mono truncate">
-            {dbData?.databaseName || "Truedeal"}
+            {dbData?.databaseName || "prisma-postgres"}
           </div>
           <p className="text-[11px] text-gray-400 font-mono mt-1">
             Primary Production Database
@@ -115,12 +115,12 @@ export default function AdminDatabasePage() {
         </div>
 
         <div className="bg-[#0f1118] border border-gray-800 rounded-3xl p-5 shadow-xl">
-          <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Total Documents</span>
+          <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Total Records</span>
           <div className="mt-2 text-2xl font-black text-white font-mono">
             {dbData?.totalDocuments || 0}
           </div>
           <p className="text-[11px] text-gray-400 font-mono mt-1">
-            Across {dbData?.totalCollections || 0} Collections
+            Across {dbData?.totalCollections || 0} Tables
           </p>
         </div>
 
@@ -170,26 +170,26 @@ export default function AdminDatabasePage() {
         <div className="p-4 border-b border-gray-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-indigo-400" />
-            <h2 className="text-sm font-bold text-white">Collections Breakdown & Document Count</h2>
+            <h2 className="text-sm font-bold text-white">Tables Breakdown & Row Count</h2>
           </div>
           <span className="text-xs text-gray-400 font-mono">
-            {dbData?.collections?.length || 0} active collections
+            {dbData?.collections?.length || 0} active tables
           </span>
         </div>
 
         {loading ? (
           <div className="py-20 flex flex-col items-center justify-center gap-2 text-gray-400">
             <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
-            <span className="text-xs font-bold">Scanning MongoDB Atlas Collections...</span>
+            <span className="text-xs font-bold">Scanning Prisma Postgres Tables...</span>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-gray-300">
               <thead className="bg-gray-900/80 text-gray-400 font-bold uppercase text-[10px] tracking-wider border-b border-gray-800">
                 <tr>
-                  <th className="py-3.5 px-4">Collection Name</th>
+                  <th className="py-3.5 px-4">Table Name</th>
                   <th className="py-3.5 px-4">Classification</th>
-                  <th className="py-3.5 px-4">Documents Stored</th>
+                  <th className="py-3.5 px-4">Rows Stored</th>
                   <th className="py-3.5 px-4 text-right">Status</th>
                 </tr>
               </thead>

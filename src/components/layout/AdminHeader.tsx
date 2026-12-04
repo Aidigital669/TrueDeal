@@ -22,7 +22,7 @@ export default function AdminHeader({
   const [dbStatus, setDbStatus] = useState<{ status: string; pingMs: number; databaseName: string }>({
     status: "HEALTHY",
     pingMs: 14,
-    databaseName: "Truedeal"
+    databaseName: "prisma-postgres"
   });
   const [timeString, setTimeString] = useState<string>("");
   const [isProfileOpen, setIsProfileOpen] = useState(false);
@@ -39,7 +39,7 @@ export default function AdminHeader({
           setDbStatus({
             status: res.status,
             pingMs: res.pingMs,
-            databaseName: res.databaseName || "Truedeal"
+            databaseName: res.databaseName || "prisma-postgres"
           });
         }
       } catch {}

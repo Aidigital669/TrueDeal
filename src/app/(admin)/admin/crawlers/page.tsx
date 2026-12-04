@@ -543,7 +543,7 @@ export default function AdminCrawlersPage() {
                 <div className="flex items-center justify-between p-3 rounded-xl bg-gray-900/60 border border-gray-800">
                   <div className="flex flex-col">
                     <span className="font-semibold text-gray-200">Auto-Commit to Catalog</span>
-                    <span className="text-[10px] text-gray-500">Automatically sync extracted items to MongoDB partition</span>
+                    <span className="text-[10px] text-gray-500">Automatically sync extracted items to Postgres catalog</span>
                   </div>
                   <input
                     type="checkbox"

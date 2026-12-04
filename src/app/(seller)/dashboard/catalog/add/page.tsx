@@ -479,7 +479,7 @@ function AddProductWizard() {
           <h3 className="text-xl font-bold text-gray-900 mb-6 text-center">Processing Product...</h3>
           <div className="flex flex-col gap-4">
             <ProcessItem label="Validating product data..." done={publishState >= 1} />
-            <ProcessItem label="Writing to MongoDB..." done={publishState >= 2} active={publishState === 1} />
+            <ProcessItem label="Writing to Prisma Postgres..." done={publishState >= 2} active={publishState === 1} />
             <ProcessItem label="Generating AI search embeddings..." done={publishState >= 3} active={publishState === 2} />
             <ProcessItem label="Updating vector search index..." done={publishState >= 4} active={publishState === 3} />
           </div>

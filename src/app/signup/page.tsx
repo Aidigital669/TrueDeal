@@ -11,11 +11,19 @@ import {
 import { Button } from "@/components/ui/button";
 import { registerUserAction } from "@/lib/auth-actions";
 
+function getSafeRedirectPath(raw: string | null): string | null {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return null;
+  return raw;
+}
+
 function SignupFormContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   
   const initialType = searchParams.get("type") === "customer" ? "customer" : "seller";
+  const requestedRedirect = getSafeRedirectPath(
+    searchParams.get("redirect") || searchParams.get("callbackUrl")
+  );
   const [accountType, setAccountType] = useState<"customer" | "seller">(initialType);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -44,6 +52,11 @@ function SignupFormContent() {
       return;
     }
 
+    if (password.length < 6) {
+      setErrorMessage("Password must be at least 6 characters long.");
+      return;
+    }
+
     if (accountType === "seller" && !companyName.trim()) {
       setErrorMessage("Please enter your Company / Business Name.");
       return;
@@ -66,7 +79,12 @@ function SignupFormContent() {
       });
 
       if (res.success) {
-        router.push(res.redirect || (accountType === "seller" ? "/dashboard" : "/"));
+        const defaultDestination = res.redirect || (accountType === "seller" ? "/dashboard" : "/");
+        const target =
+          requestedRedirect && (accountType === "seller" || !requestedRedirect.startsWith("/dashboard"))
+            ? requestedRedirect
+            : defaultDestination;
+        router.push(target);
         router.refresh();
       } else {
         setErrorMessage(res.error || "Failed to create account.");
@@ -149,10 +167,14 @@ function SignupFormContent() {
             {/* Form Header */}
             <div className="mb-6">
               <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-200 inline-block mb-2">
-                Fast Seller Onboarding
+                {accountType === "seller" ? "Fast Seller Onboarding" : "Customer Account"}
               </span>
               <h1 className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight">Create your account</h1>
-              <p className="text-gray-500 font-medium text-xs sm:text-sm mt-1">Start selling and expanding your business on TrueDeal.</p>
+              <p className="text-gray-500 font-medium text-xs sm:text-sm mt-1">
+                {accountType === "seller"
+                  ? "Start selling and expanding your business on TrueDeal."
+                  : "Browse verified listings and manage inquiries on TrueDeal."}
+              </p>
             </div>
 
             {/* Error Message */}
@@ -318,7 +340,9 @@ function SignupFormContent() {
               {/* Email & Phone */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-gray-700">Work Email Address *</label>
+                  <label className="text-xs font-bold text-gray-700">
+                    {accountType === "seller" ? "Work Email Address *" : "Email Address *"}
+                  </label>
                   <input 
                     type="email" 
                     placeholder="name@company.com"
@@ -349,6 +373,7 @@ function SignupFormContent() {
                 <div className="relative">
                   <input 
                     type={showPassword ? "text" : "password"}
+                    minLength={6}
                     placeholder="Minimum 6 characters"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -387,7 +412,14 @@ function SignupFormContent() {
             {/* Footer */}
             <p className="mt-6 text-center text-xs text-gray-500 font-semibold">
               Already have an account?{" "}
-              <Link href="/login" className="font-bold text-[#4F46E5] hover:underline">
+              <Link
+                href={
+                  requestedRedirect
+                    ? `/login?type=${accountType}&redirect=${encodeURIComponent(requestedRedirect)}`
+                    : `/login?type=${accountType}`
+                }
+                className="font-bold text-[#4F46E5] hover:underline"
+              >
                 Sign in here
               </Link>
             </p>

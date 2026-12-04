@@ -58,7 +58,7 @@ export default function AdminLayout({
     { name: "Users & Roles", href: "/admin/users", icon: Users },
     { name: "Marketplace Categories", href: "/admin/categories", icon: Tags },
     { name: "AI & Web Crawlers", href: "/admin/crawlers", icon: Bot, badge: "TrueDeal AI" },
-    { name: "MongoDB & Diagnostics", href: "/admin/database", icon: Database },
+    { name: "Database & Diagnostics", href: "/admin/database", icon: Database },
     { name: "Platform Settings", href: "/admin/settings", icon: Settings },
   ];
 

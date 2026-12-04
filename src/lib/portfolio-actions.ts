@@ -7,6 +7,7 @@ import { revalidatePath } from "next/cache";
 import { getCurrentUserSession } from "./auth-actions";
 import { cookies } from "next/headers";
 import { runPythonImageEnhancer } from "./python-image-enhancer";
+import { isHttpsRequest } from "./cookie-utils";
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -324,7 +325,8 @@ export async function saveSellerPortfolio(
           storeName: data.companyName || session.storeName
         }), {
           httpOnly: true,
-          secure: process.env.NODE_ENV === "production",
+          secure: await isHttpsRequest(),
+          sameSite: "lax",
           maxAge: 60 * 60 * 24 * 30,
           path: "/"
         });
@@ -644,7 +646,8 @@ export async function importScrapedPortfolioAction(companyData: any) {
         };
         cookieStore.set("truedeal_session", JSON.stringify(updatedSession), {
           httpOnly: true,
-          secure: process.env.NODE_ENV === "production",
+          secure: await isHttpsRequest(),
+          sameSite: "lax",
           maxAge: 60 * 60 * 24 * 30,
           path: "/"
         });

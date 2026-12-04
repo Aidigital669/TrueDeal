@@ -186,6 +186,38 @@ function ConnectWebsiteContent() {
     }
   };
 
+  const buildCompactPdfItemPayload = (item: any, targetSlug: string, brandName: string) => {
+    const rawImages = Array.isArray(item.images) ? item.images.filter(Boolean) : [];
+    const urlImages = rawImages.filter((u: string) => typeof u === "string" && !u.startsWith("data:image/"));
+    const primaryUrl =
+      (item.primaryImage && !String(item.primaryImage).startsWith("data:image/") ? item.primaryImage : "") ||
+      urlImages[0] ||
+      (item.dataUrl && item.dataUrl.length < 80000 ? item.dataUrl : "") ||
+      (item.primaryImage && String(item.primaryImage).length < 80000 ? item.primaryImage : "");
+    const allImagesList =
+      urlImages.length > 0 ? urlImages : primaryUrl ? [primaryUrl] : [];
+
+    return {
+      title: item.title,
+      brand: item.brand || brandName,
+      sellerSlug: targetSlug,
+      portfolioSlug: targetSlug,
+      sku: item.sku || `PDF-${Math.floor(1000 + Math.random() * 9000)}`,
+      description: item.description || item.title,
+      shortDesc: item.description || item.title,
+      price: Number(item.price) || 0,
+      originalPrice: Number(item.originalPrice) || Number(item.price) || 0,
+      discount: item.discount,
+      category: item.category || "General",
+      inventory: Number(item.inventory) || 25,
+      image: primaryUrl,
+      primaryImage: primaryUrl,
+      images: allImagesList,
+      specs: item.specs || [],
+      aiKeywords: item.aiKeywords || [item.title],
+    };
+  };
+
   const handleImportPdfItems = async () => {
     if (!pdfResult?.products || pdfResult.products.length === 0) return;
     const itemsToImport = pdfSelectedIndices.map((i: number) => pdfResult.products[i]).filter(Boolean);
@@ -197,49 +229,34 @@ function ConnectWebsiteContent() {
     setIsBatchImportingPdf(true);
     setPdfSuccessMessage(null);
 
-    // Target store is ALWAYS the active seller's store (Anv Reality)
-    const targetSlug = activeSellerSlug || "anvreeality";
-    const storeName = activeSellerName || "ANV REEALTY";
+    const targetSlug = pdfTargetSellerSlug || activeSellerSlug || "anvreeality";
+    const storeName =
+      pdfTargetSellerSlug && pdfTargetSellerSlug !== activeSellerSlug && pdfResult?.company?.name
+        ? pdfResult.company.name
+        : activeSellerName || "TrueDeal Store";
     const brandName = pdfResult?.company?.name || "Verified Brand";
 
     try {
-      const formattedItems = itemsToImport.map((item: any) => {
-        // Keep payload ultra-lightweight (< 20KB) to prevent 413 Payload Too Large errors
-        const imageSource = item.primaryImage || item.images?.[0] || (item.dataUrl && item.dataUrl.length < 50000 ? item.dataUrl : "");
-        const allImagesList = (item.images && item.images.length > 0)
-          ? item.images
-          : (imageSource ? [imageSource] : []);
-
-        return {
-          title: item.title,
-          brand: item.brand || brandName,
-          sellerSlug: targetSlug,
-          portfolioSlug: targetSlug,
-          sku: item.sku || `PDF-${Math.floor(1000 + Math.random() * 9000)}`,
-          description: item.description || item.title,
-          shortDesc: item.description || item.title,
-          price: item.price || 0,
-          originalPrice: item.originalPrice || item.price || 0,
-          discount: item.discount,
-          category: item.category || "General",
-          inventory: item.inventory || 25,
-          image: imageSource,
-          primaryImage: imageSource,
-          images: allImagesList,
-          specs: item.specs || [],
-          aiKeywords: item.aiKeywords || [item.title]
-        };
-      });
+      const formattedItems = itemsToImport.map((item: any) =>
+        buildCompactPdfItemPayload(item, targetSlug, brandName)
+      );
 
       const res = await importBatchScrapedProductsAction(formattedItems, targetSlug);
 
-      setImportedSellerSlug(targetSlug);
+      if (!res?.success) {
+        alert("Import failed: " + ((res as any)?.error || "Could not save items to database."));
+        return;
+      }
+
+      setImportedSellerSlug(res.sellerSlug || targetSlug);
       setImportedStoreName(storeName);
 
       setPdfImportedIndices(prev => Array.from(new Set([...prev, ...pdfSelectedIndices])));
-      setPdfSuccessMessage(`Successfully imported ${itemsToImport.length} items from PDF into ${storeName}'s catalog!`);
+      setPdfSuccessMessage(
+        `Successfully imported ${res.count ?? itemsToImport.length} items from PDF into ${storeName}'s catalog!`
+      );
     } catch (err: any) {
-      setPdfSuccessMessage(`Items imported into ${storeName}'s catalog.`);
+      alert("Import failed: " + (err?.message || "Unexpected error while saving items."));
     } finally {
       setIsBatchImportingPdf(false);
     }
@@ -3004,30 +3021,20 @@ function ConnectWebsiteContent() {
                             disabled={isImported}
                             onClick={async () => {
                               try {
-                                const targetSlug = activeSellerSlug || "anvreeality";
-                                const imageSource = item.primaryImage || item.images?.[0] || (item.dataUrl && item.dataUrl.length < 50000 ? item.dataUrl : "");
-                                await importBatchScrapedProductsAction([{
-                                  title: item.title,
-                                  brand: item.brand || pdfResult?.company?.name || "TrueDeal Verified",
-                                  sellerSlug: targetSlug,
-                                  portfolioSlug: targetSlug,
-                                  sku: item.sku || `PDF-${Math.floor(1000 + Math.random() * 9000)}`,
-                                  description: item.description || item.title,
-                                  shortDesc: item.description || item.title,
-                                  price: item.price || 0,
-                                  originalPrice: item.originalPrice || item.price || 0,
-                                  discount: item.discount,
-                                  category: item.category || "General",
-                                  inventory: item.inventory || 25,
-                                  image: imageSource,
-                                  primaryImage: imageSource,
-                                  images: item.images && item.images.length > 0 ? item.images : (imageSource ? [imageSource] : []),
-                                  specs: item.specs || [],
-                                  aiKeywords: item.aiKeywords || [item.title]
-                                }], targetSlug);
-                                setPdfImportedIndices(prev => [...prev, idx]);
-                              } catch (e) {
-                                alert("Failed to import item");
+                                const targetSlug = pdfTargetSellerSlug || activeSellerSlug || "anvreeality";
+                                const brandName = pdfResult?.company?.name || "TrueDeal Verified";
+                                const res = await importBatchScrapedProductsAction(
+                                  [buildCompactPdfItemPayload(item, targetSlug, brandName)],
+                                  targetSlug
+                                );
+                                if (!res?.success) {
+                                  alert("Failed to import item: " + ((res as any)?.error || "Database save error"));
+                                  return;
+                                }
+                                setImportedSellerSlug(res.sellerSlug || targetSlug);
+                                setPdfImportedIndices(prev => Array.from(new Set([...prev, idx])));
+                              } catch (e: any) {
+                                alert("Failed to import item: " + (e?.message || "Unexpected error"));
                               }
                             }}
                             className={`rounded-xl text-xs font-bold px-3 sm:px-3.5 h-8 cursor-pointer shrink-0 ${

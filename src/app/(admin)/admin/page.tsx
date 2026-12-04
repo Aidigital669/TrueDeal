@@ -87,7 +87,7 @@ export default function AdminExecutiveDashboard() {
               Live Operations Control
             </span>
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span className="text-xs text-gray-400 font-mono">Atlas MongoDB Latency: {stats.pingMs}ms</span>
+            <span className="text-xs text-gray-400 font-mono">Prisma Postgres Latency: {stats.pingMs}ms</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
             Master Executive Overview

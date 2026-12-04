@@ -41,8 +41,14 @@ export default async function DashboardPage({
       targetSlug = "anvreeality";
     }
 
-    const isAnv = targetSlug.includes("anv") || session?.email === "contact@anvreealty.com" || session?.storeName?.includes("ANV");
-    const isAyurmor = targetSlug.includes("ayurmor") || targetSlug.includes("saish");
+    const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
+    const isAnv =
+      exactAnvSlugs.has(targetSlug) ||
+      (!querySeller && session?.email === "contact@anvreealty.com");
+    const isAyurmor =
+      targetSlug === "ayurmor" ||
+      targetSlug === "ayurmor-more" ||
+      targetSlug === "saishtechnofarms";
 
     sellerSlug = isAnv ? "anvreeality" : isAyurmor ? "ayurmor-more" : targetSlug;
 
@@ -78,9 +84,16 @@ export default async function DashboardPage({
       companyName = session.storeName;
     }
 
-    // 2. Real Counts from Prisma Postgres scoped to this seller
+    // 2. Real Counts from Prisma Postgres scoped to this seller (matching raw + clean slug variants)
+    const { cleanSellerSlug } = await import("@/lib/slug-utils");
+    const productSlugCandidates = Array.from(
+      new Set([sellerSlug, cleanSellerSlug(sellerSlug), ...slugCandidates])
+    );
+
     totalProducts = (
-      await db.orm.public.Product.where({ sellerSlug, isActive: true }).aggregate((a) => ({
+      await db.orm.public.Product.where((p) =>
+        and(p.sellerSlug.in(productSlugCandidates), p.isActive.eq(true))
+      ).aggregate((a) => ({
         c: a.count(),
       }))
     ).c;
@@ -88,14 +101,16 @@ export default async function DashboardPage({
       await db.orm.public.Category.aggregate((a) => ({ c: a.count() }))
     ).c;
     totalInquiries = (
-      await db.orm.public.Inquiry.where({ sellerSlug }).aggregate((a) => ({ c: a.count() }))
+      await db.orm.public.Inquiry.where((i) => i.sellerSlug.in(productSlugCandidates)).aggregate(
+        (a) => ({ c: a.count() })
+      )
     ).c;
 
     // 3. Health check
     const missingDesc = (
       await db.orm.public.Product.where((p) =>
         and(
-          p.sellerSlug.eq(sellerSlug),
+          p.sellerSlug.in(productSlugCandidates),
           p.isActive.eq(true),
           or(p.description.isNull(), p.description.eq(""))
         )
@@ -107,7 +122,9 @@ export default async function DashboardPage({
       : 100;
 
     // 4. Fetch Top Performing Products strictly for this seller
-    const rawTop = await db.orm.public.Product.where({ sellerSlug, isActive: true })
+    const rawTop = await db.orm.public.Product.where((p) =>
+      and(p.sellerSlug.in(productSlugCandidates), p.isActive.eq(true))
+    )
       .orderBy([(p) => p.aiVisibility.desc({ nulls: "last" }), (p) => p.updatedAt.desc()])
       .limit(6)
       .all();

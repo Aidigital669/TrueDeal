@@ -2,6 +2,7 @@ import { db } from "@/prisma/db";
 import { and } from "@prisma/orm-postgres/orm-client";
 import { cookies } from "next/headers";
 import { getCurrentUserSession } from "./auth-actions";
+import { isHttpsRequest } from "./cookie-utils";
 
 export const GUEST_COOKIE_NAME = "truedeal_guest_id";
 
@@ -48,7 +49,7 @@ export async function getEffectiveUserId(): Promise<string> {
     guestId = `guest_${Math.random().toString(36).substring(2, 12)}_${Date.now()}`;
     cookieStore.set(GUEST_COOKIE_NAME, guestId, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure: await isHttpsRequest(),
       maxAge: 60 * 60 * 24 * 365,
       path: "/",
       sameSite: "lax",

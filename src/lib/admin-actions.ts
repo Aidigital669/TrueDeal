@@ -7,6 +7,7 @@ import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserSession, UserSession } from "./auth-actions";
 import { getRealVisitorAnalytics } from "./telemetry";
+import { isHttpsRequest } from "./cookie-utils";
 
 const SESSION_COOKIE_NAME = "truedeal_session";
 
@@ -76,9 +77,11 @@ export async function loginAsAdminAction() {
     };
 
     const cookieStore = await cookies();
+    const secure = await isHttpsRequest();
     cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure,
+      sameSite: "lax",
       maxAge: 60 * 60 * 24 * 30,
       path: "/",
     });
@@ -100,7 +103,9 @@ export async function loginAsAdminAction() {
 export async function impersonateSellerAction(sellerSlug: string) {
   try {
     const cleanSlug = cleanSellerSlug(sellerSlug);
-    const isAnv = sellerSlug.includes("anv");
+    const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
+    const isAnv =
+      exactAnvSlugs.has(cleanSlug) || exactAnvSlugs.has(sellerSlug.toLowerCase().trim());
     const slugCandidates = Array.from(
       new Set([
         cleanSlug,
@@ -111,7 +116,7 @@ export async function impersonateSellerAction(sellerSlug: string) {
 
     const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
 
-    const targetSlug = isAnv ? "anvreeality" : seller?.slug || cleanSlug;
+    const targetSlug = seller?.slug || (isAnv ? "anvreeality" : cleanSlug);
     const storeName = seller?.storeName || (isAnv ? "ANV REEALTY" : "Verified Merchant");
     const email = seller?.email || (isAnv ? "contact@anvreealty.com" : `contact@${cleanSlug}.com`);
 
@@ -125,13 +130,17 @@ export async function impersonateSellerAction(sellerSlug: string) {
     };
 
     const cookieStore = await cookies();
+    const secure = await isHttpsRequest();
     cookieStore.set(SESSION_COOKIE_NAME, JSON.stringify(sessionPayload), {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure,
+      sameSite: "lax",
       maxAge: 60 * 60 * 24 * 30,
       path: "/",
     });
     cookieStore.set("truedeal_seller_slug", targetSlug, {
+      secure,
+      sameSite: "lax",
       path: "/",
       maxAge: 60 * 60 * 24 * 30,
     });

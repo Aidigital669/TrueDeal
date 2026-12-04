@@ -1146,6 +1146,12 @@ Return strictly valid JSON:
           specsArray.push({ key: "Pricing", value: "Available on Request / Custom Quote" });
         }
 
+        const preferredImg = assignedImage || assignedDataUrl || fallbackImg;
+        const normalizedImages =
+          productImages.length > 0
+            ? productImages
+            : [preferredImg];
+
         return {
           title,
           brand: item.brand || companyData.name || "Verified Merchant",
@@ -1161,13 +1167,13 @@ Return strictly valid JSON:
             : [category.toLowerCase(), "catalog", "verified", "truedeal"],
           inStock: item.inStock !== false,
           inventory: typeof item.inventory === "number" ? item.inventory : 25,
-          primaryImage: assignedDataUrl || assignedImage || fallbackImg,
+          primaryImage: preferredImg,
           dataUrl: assignedDataUrl || undefined,
-          images: productImages.length > 0 ? (assignedDataUrl && !productImages.includes(assignedDataUrl) ? [assignedDataUrl, ...productImages] : productImages) : [assignedDataUrl || assignedImage || fallbackImg],
+          images: normalizedImages,
           pageNumber: pageNum,
           imageLocation: item.imageLocation,
           imageDescription: item.imageDescription,
-          hasImageInPdf: !!(assignedDataUrl || assignedImage),
+          hasImageInPdf: !!(assignedImage || assignedDataUrl),
           importedToDb: false
         };
       })

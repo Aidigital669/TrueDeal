@@ -46,10 +46,10 @@ export default function TestDatabasePage() {
               <span>TrueDeal Database Diagnostic</span>
             </div>
             <h1 className="text-3xl font-extrabold tracking-tight text-white">
-              MongoDB Connection Test
+              Prisma Postgres Connection Test
             </h1>
             <p className="text-slate-400 text-sm mt-1">
-              Test database connectivity, latency ping, and live collection document counts.
+              Test PostgreSQL database connectivity, latency ping, and live table row counts.
             </p>
           </div>
 
@@ -117,7 +117,7 @@ export default function TestDatabasePage() {
 
                 <h2 className="text-xl font-bold text-white mt-1">
                   {loading 
-                    ? "Testing MongoDB Atlas Connection..." 
+                    ? "Testing Prisma Postgres Connection..." 
                     : isConnected 
                       ? "Database Connected Successfully!" 
                       : "Database Connection Error"}
@@ -143,18 +143,18 @@ export default function TestDatabasePage() {
                 </div>
                 <div className="h-8 w-px bg-slate-800" />
                 <div className="text-center px-3">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase block">Collections</span>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase block">Tables</span>
                   <span className="text-sm font-black text-indigo-400 flex items-center justify-center gap-1">
                     <Layers className="w-3.5 h-3.5" />
-                    {dbData?.totalCollections}
+                    {dbData?.totalTables ?? dbData?.totalCollections}
                   </span>
                 </div>
                 <div className="h-8 w-px bg-slate-800" />
                 <div className="text-center px-3">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase block">Documents</span>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase block">Rows</span>
                   <span className="text-sm font-black text-purple-400 flex items-center justify-center gap-1">
                     <FileText className="w-3.5 h-3.5" />
-                    {dbData?.totalDocuments}
+                    {dbData?.totalRows ?? dbData?.totalDocuments}
                   </span>
                 </div>
               </div>
@@ -167,11 +167,11 @@ export default function TestDatabasePage() {
           <div className="bg-slate-800/50 rounded-2xl border border-slate-800 p-6 space-y-4">
             <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
               <Server className="w-4 h-4 text-indigo-400" />
-              <span>MongoDB Collection Breakdown</span>
+              <span>Postgres Table Breakdown</span>
             </h3>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {dbData.collections.map((col: any) => (
+              {(dbData.tables || dbData.collections).map((col: any) => (
                 <div 
                   key={col.name} 
                   className="bg-slate-900/90 border border-slate-800 p-4 rounded-xl flex items-center justify-between"
@@ -184,7 +184,7 @@ export default function TestDatabasePage() {
                   </div>
 
                   <span className="bg-slate-800 text-slate-300 text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-700">
-                    {col.documentCount} doc{col.documentCount === 1 ? "" : "s"}
+                    {col.documentCount} row{col.documentCount === 1 ? "" : "s"}
                   </span>
                 </div>
               ))}
