@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SellerHeader from "@/components/layout/SellerHeader";
+import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
 import { getCurrentUserAction } from "@/lib/auth-actions";
 
 function SellerLayoutContent({
@@ -81,13 +82,14 @@ function SellerLayoutContent({
       {/* Sidebar Header */}
       <div className={`h-16 sm:h-20 flex items-center ${collapsed ? "justify-center px-2" : "justify-between px-5"} border-b border-gray-800 transition-all duration-300`}>
         <div className="flex items-center gap-3 overflow-hidden">
-          <div className="w-9 h-9 bg-indigo-600 rounded-xl flex items-center justify-center font-extrabold text-white text-xs leading-none shrink-0 shadow-sm">
-            TD
-          </div>
-          {!collapsed && (
-            <div className="flex flex-col overflow-hidden whitespace-nowrap animate-in fade-in duration-200">
-              <h1 className="font-bold text-[16px] text-white font-sans truncate">TrueDeal Seller</h1>
-              <p className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider truncate">Verified Merchant</p>
+          {collapsed ? (
+            <TrueDealLogo size="xs" darkSurface />
+          ) : (
+            <div className="flex flex-col gap-1 overflow-hidden whitespace-nowrap animate-in fade-in duration-200">
+              <TrueDealLogo size="sm" darkSurface />
+              <p className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider truncate pl-0.5">
+                Seller Portal
+              </p>
             </div>
           )}
         </div>

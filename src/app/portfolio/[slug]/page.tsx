@@ -3,13 +3,14 @@
 import { useState, useEffect, use } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
-import { 
-  Building2, MapPin, Clock, Phone, MessageSquare, Globe, Sparkles, 
+import {
+  Building2, MapPin, Clock, Phone, MessageSquare, Globe, Sparkles,
   CheckCircle2, ShieldCheck, Award, Star, Package, ArrowRight, ArrowLeft,
   ExternalLink, Mail, Share2, Send, Check, ChevronRight, Search,
   ShoppingBag, HelpCircle, CheckCircle, Eye
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
 import { getPublicPortfolio, submitPortfolioInquiry, PortfolioData } from "@/lib/portfolio-actions";
 import { getCurrentUserSession, UserSession } from "@/lib/auth-actions";
 
@@ -26,7 +27,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState("home");
-  
+
   // Inquiry form state
   const [inquiryName, setInquiryName] = useState("");
   const [inquiryEmail, setInquiryEmail] = useState("");
@@ -137,8 +138,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
   // Filtered products
   const filteredProducts = products.filter((p) => {
     const matchesCat = selectedCategory === "All" || p.category === selectedCategory;
-    const matchesSearch = !searchQuery || 
-      p.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
+    const matchesSearch = !searchQuery ||
+      p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (p.brand && p.brand.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (p.description && p.description.toLowerCase().includes(searchQuery.toLowerCase()));
     return matchesCat && matchesSearch;
@@ -153,8 +154,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
   const isSellerOwner = Boolean(
     (session?.role === "seller" && (
-      session?.slug === slug || 
-      session?.storeName === portfolio.companyName || 
+      session?.slug === slug ||
+      session?.storeName === portfolio.companyName ||
       (portfolio as any)?.userId === session?.userId
     )) ||
     searchParams?.get("from") === "dashboard" ||
@@ -180,14 +181,14 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
   return (
     <div className="min-h-screen bg-[#F3F2EE] text-gray-900 font-sans antialiased selection:bg-[#0A66C2] selection:text-white pb-20">
-           {/* LinkedIn-Style Top Global Header */}
+      {/* LinkedIn-Style Top Global Header */}
       <header className="sticky top-0 z-50 bg-white border-b border-gray-200 shadow-sm">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
-          
+
           {/* Left: Brand Identity & Conditional Back Button */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {isSellerOwner ? (
-              <Link 
+              <Link
                 href="/dashboard"
                 className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-2.5 sm:px-3.5 py-1.5 rounded-full text-xs font-bold transition-all border border-slate-700 shadow-sm shrink-0 active:scale-95"
                 title="Return to Seller Dashboard"
@@ -197,7 +198,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                 <span className="sm:hidden">Dashboard</span>
               </Link>
             ) : (
-              <Link 
+              <Link
                 href="/"
                 onClick={handleCustomerBack}
                 className="flex items-center gap-1.5 bg-gradient-to-r from-indigo-50 to-purple-50 hover:from-indigo-100 hover:to-purple-100 text-indigo-900 px-2.5 sm:px-3.5 py-1.5 rounded-full text-xs font-bold transition-all border border-indigo-200 shadow-sm shrink-0 active:scale-95 group cursor-pointer"
@@ -210,11 +211,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
               </Link>
             )}
 
-            <Link href="/" className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-[#0A66C2] text-white flex items-center justify-center font-black text-sm shrink-0">
-                TD
-              </div>
-              <span className="font-extrabold text-base text-gray-900 tracking-tight hidden sm:inline">TrueDeal</span>
+            <Link href="/" className="flex items-center shrink-0">
+              <TrueDealLogo size="sm" />
             </Link>
             <span className="text-gray-300 hidden md:inline">|</span>
             <span className="text-xs font-bold text-gray-500 uppercase tracking-wider hidden md:inline">Verified Storefront</span>
@@ -223,8 +221,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
           {/* Center Search within Company */}
           <div className="relative hidden md:flex items-center flex-1 max-w-md mx-4">
             <Search className="absolute left-3 w-4 h-4 text-gray-400" />
-            <input 
-              type="text" 
+            <input
+              type="text"
               placeholder={`Search in ${portfolio.companyName} catalog...`}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -234,7 +232,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
           {/* Right Actions */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button 
+            <button
               onClick={copyPageUrl}
               className="px-2.5 sm:px-3 py-1.5 rounded-full border border-gray-300 hover:bg-gray-100 text-xs font-bold text-gray-700 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
@@ -242,9 +240,9 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
               <span className="hidden sm:inline">{copiedUrl ? "Copied!" : "Share"}</span>
             </button>
             {whatsappUrl && (
-              <a 
-                href={whatsappUrl} 
-                target="_blank" 
+              <a
+                href={whatsappUrl}
+                target="_blank"
                 rel="noopener noreferrer"
                 className="bg-[#0A66C2] hover:bg-[#004182] text-white px-3 sm:px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
               >
@@ -258,18 +256,18 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
       {/* Main Page Layout Container */}
       <main className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 flex flex-col gap-4">
-        
+
         {/* ========================================================= */}
         {/* 1. LINKEDIN-STYLE COMPANY HERO PROFILE CARD */}
         {/* ========================================================= */}
         <section className="bg-white rounded-xl border border-gray-200 overflow-hidden shadow-sm">
-          
+
           {/* Wide Cover Banner */}
           <div className="relative w-full h-36 sm:h-56 lg:h-64 bg-gradient-to-r from-slate-800 via-indigo-950 to-slate-900 overflow-hidden">
             {portfolio.bannerImage ? (
-              <img 
-                src={portfolio.bannerImage} 
-                alt={portfolio.companyName} 
+              <img
+                src={portfolio.bannerImage}
+                alt={portfolio.companyName}
                 className="w-full h-full object-cover opacity-90"
               />
             ) : (
@@ -278,12 +276,12 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
               </div>
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent"></div>
-            
+
             {/* Top Right Registration Badge (Strictly conditional from database) */}
             {portfolio.gstin && (
               <div className="absolute top-3 right-3 sm:top-4 sm:right-4 flex items-center gap-2">
                 <span className="bg-black/60 backdrop-blur-md text-white text-[10px] sm:text-[11px] font-bold px-2.5 sm:px-3 py-1 rounded-full border border-white/20 flex items-center gap-1 shadow-sm">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> 
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                   <span className="hidden sm:inline">GSTIN / Reg:</span> {portfolio.gstin}
                 </span>
               </div>
@@ -292,14 +290,14 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
           {/* Profile Header Body */}
           <div className="px-4 sm:px-8 pb-6 pt-0 relative">
-            
+
             {/* Floating Company Avatar & Actions */}
             <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end items-start gap-3 -mt-10 sm:-mt-16 mb-4">
               <div className="relative w-20 h-20 sm:w-32 sm:h-32 rounded-2xl bg-white border-4 border-white shadow-xl overflow-hidden flex items-center justify-center shrink-0">
                 {portfolio.logo ? (
-                  <img 
-                    src={portfolio.logo} 
-                    alt={portfolio.companyName} 
+                  <img
+                    src={portfolio.logo}
+                    alt={portfolio.companyName}
                     className="w-full h-full object-contain p-1"
                   />
                 ) : (
@@ -312,7 +310,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
               {/* Action Buttons on Right */}
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 {whatsappUrl && (
-                  <a 
+                  <a
                     href={whatsappUrl}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -422,10 +420,10 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
         {/* 2. TWO-COLUMN LINKEDIN BODY (Main Feed + Sidebar) */}
         {/* ========================================================= */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          
+
           {/* LEFT COLUMN: Main Cards & Content (2 Cols) */}
           <div className="lg:col-span-2 flex flex-col gap-4">
-            
+
             {/* About Card */}
             {(activeTab === "home" || activeTab === "about") && portfolio.about && (
               <section id="about" className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
@@ -435,8 +433,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                     {portfolio.about}
                   </p>
                   {portfolio.about && portfolio.about.length > 200 && (
-                    <button 
-                      onClick={() => setAboutExpanded(!aboutExpanded)} 
+                    <button
+                      onClick={() => setAboutExpanded(!aboutExpanded)}
                       className="text-xs font-bold text-[#0A66C2] hover:underline flex items-center gap-0.5 cursor-pointer"
                     >
                       {aboutExpanded ? "see less" : "...see more"}
@@ -527,11 +525,10 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                       <button
                         key={cat}
                         onClick={() => setSelectedCategory(cat)}
-                        className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-                          selectedCategory === cat
-                            ? "bg-[#0A66C2] text-white shadow-sm"
-                            : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                        }`}
+                        className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${selectedCategory === cat
+                          ? "bg-[#0A66C2] text-white shadow-sm"
+                          : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                          }`}
                       >
                         {cat}
                       </button>
@@ -546,7 +543,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                       const productDetailUrl = `/product/${encodeURIComponent(p.id)}?seller=${encodeURIComponent(slug)}`;
 
                       return (
-                        <div 
+                        <div
                           key={p.id}
                           onClick={() => router.push(productDetailUrl)}
                           className="group bg-white rounded-2xl border border-gray-200 overflow-hidden hover:border-[#0A66C2] hover:shadow-xl hover:-translate-y-0.5 transition-all flex flex-col justify-between cursor-pointer"
@@ -556,9 +553,9 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                             {/* Image */}
                             <div className="relative aspect-[16/10] bg-gray-50 overflow-hidden">
                               {p.image ? (
-                                <img 
-                                  src={p.image} 
-                                  alt={p.title} 
+                                <img
+                                  src={p.image}
+                                  alt={p.title}
                                   className="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform duration-500"
                                 />
                               ) : (
@@ -601,7 +598,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
                           {/* Card Action: View Details, Buy on Website & WhatsApp Inquiry */}
                           <div className="p-4 pt-0 flex flex-col gap-2">
-                            <Button 
+                            <Button
                               size="sm"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -614,14 +611,14 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
                             <div className="grid grid-cols-2 gap-2">
                               {(p.sourceUrl || portfolio.website) ? (
-                                <a 
+                                <a
                                   href={p.sourceUrl || portfolio.website}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   onClick={(e) => e.stopPropagation()}
                                   className="w-full block"
                                 >
-                                  <Button 
+                                  <Button
                                     size="sm"
                                     variant="outline"
                                     className="w-full bg-white hover:bg-gray-50 text-gray-700 font-bold text-[11px] rounded-xl h-9 border-gray-200 transition-all flex items-center justify-center gap-1 cursor-pointer truncate"
@@ -633,14 +630,14 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                               ) : <div />}
 
                               {cleanWhatsAppNumber && (
-                                <a 
+                                <a
                                   href={`https://wa.me/${cleanWhatsAppNumber}?text=${encodeURIComponent(`Hi ${portfolio.companyName}, I am interested in ordering: "${p.title}" on TrueDeal.`)}`}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   onClick={(e) => e.stopPropagation()}
                                   className="w-full block"
                                 >
-                                  <Button 
+                                  <Button
                                     size="sm"
                                     variant="outline"
                                     className="w-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 font-bold text-[11px] rounded-xl h-9 transition-colors flex items-center justify-center gap-1 cursor-pointer"
@@ -669,7 +666,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
               <section id="specialities" className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
                 <h2 className="text-lg font-black text-gray-900 mb-1">Specialities & Capabilities</h2>
                 <p className="text-xs text-gray-500 mb-4">Core competencies and verified capabilities.</p>
-                
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {portfolio.specialities!.map((spec, idx) => (
                     <div key={spec.id || idx} className="p-4 rounded-xl border border-gray-100 bg-[#F9FAFB] hover:border-gray-300 transition-all flex flex-col gap-1.5">
@@ -775,7 +772,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
           {/* RIGHT COLUMN: LinkedIn Sidebar (Inquiry Form + Contact Info) */}
           <div className="flex flex-col gap-4">
-            
+
             {/* Quick Inquiry / Direct Contact Box */}
             <div id="inquiry-section" className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
               <div className="flex items-center gap-2 mb-2">
@@ -793,10 +790,10 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                   <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
                   <h4 className="font-bold text-sm">Inquiry Sent Successfully!</h4>
                   <p className="text-xs">The store team will contact you shortly.</p>
-                  <Button 
-                    size="sm" 
-                    variant="outline" 
-                    onClick={() => setInquirySent(false)} 
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setInquirySent(false)}
                     className="text-xs font-bold mt-2 cursor-pointer"
                   >
                     Send Another Message
@@ -806,8 +803,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                 <form onSubmit={handleInquirySubmit} className="space-y-3 mt-4">
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 uppercase">Your Name *</label>
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
                       placeholder="e.g. Rahul Sharma"
                       value={inquiryName}
                       onChange={(e) => setInquiryName(e.target.value)}
@@ -818,8 +815,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 uppercase">Phone / WhatsApp *</label>
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
                       placeholder="e.g. +91 98765 43210"
                       value={inquiryPhone}
                       onChange={(e) => setInquiryPhone(e.target.value)}
@@ -830,8 +827,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 uppercase">Email (Optional)</label>
-                    <input 
-                      type="email" 
+                    <input
+                      type="email"
                       placeholder="you@company.com"
                       value={inquiryEmail}
                       onChange={(e) => setInquiryEmail(e.target.value)}
@@ -857,7 +854,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
 
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 uppercase">Message *</label>
-                    <textarea 
+                    <textarea
                       rows={3}
                       placeholder="I would like to know pricing, availability, and ordering details..."
                       value={inquiryMessage}
@@ -867,8 +864,8 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                     />
                   </div>
 
-                  <Button 
-                    type="submit" 
+                  <Button
+                    type="submit"
                     disabled={inquirySending}
                     className="w-full bg-[#0A66C2] hover:bg-[#004182] text-white text-xs font-bold py-2.5 rounded-lg shadow-sm cursor-pointer"
                   >
@@ -919,7 +916,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                 {/* Direct Phone */}
                 {portfolio.phone && (
                   <div className="pt-2 flex flex-col gap-2">
-                    <a 
+                    <a
                       href={`tel:${portfolio.phone}`}
                       className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-gray-200 hover:bg-gray-50 text-xs font-bold text-gray-800 transition-colors"
                     >
@@ -955,11 +952,10 @@ function LinkedInTab({ label, active, onClick, badge }: { label: string; active:
   return (
     <button
       onClick={onClick}
-      className={`py-3 px-3 text-xs font-bold border-b-2 whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
-        active 
-          ? "border-[#0A66C2] text-[#0A66C2]" 
-          : "border-transparent text-gray-600 hover:text-gray-900 hover:border-gray-300"
-      }`}
+      className={`py-3 px-3 text-xs font-bold border-b-2 whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${active
+        ? "border-[#0A66C2] text-[#0A66C2]"
+        : "border-transparent text-gray-600 hover:text-gray-900 hover:border-gray-300"
+        }`}
     >
       {label}
     </button>

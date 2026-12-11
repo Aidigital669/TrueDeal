@@ -7,6 +7,7 @@ import {
   Heart, User, Menu, X, Plus, LogOut, ChevronDown, ShieldCheck, Sparkles
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { TrueDealLogo } from '@/components/ui/TrueDealLogo';
 import { getCurrentUserAction, logoutUserAction, UserSession } from '@/lib/auth-actions';
 
 export interface HeaderProps {
@@ -94,18 +95,8 @@ export function Header({
         {/* Left Section: Logo */}
         <div className="flex items-center gap-6 lg:gap-10">
           {/* TrueDeal Logo */}
-          <Link href="/" className="flex items-center gap-2 shrink-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 text-white flex items-center justify-center font-black text-base shadow-sm shadow-indigo-600/20">
-              TD
-            </div>
-            <div className="flex flex-col">
-              <span className="font-black text-xl text-gray-900 tracking-tight leading-none">
-                TrueDeal
-              </span>
-              <span className="text-[10px] font-bold text-gray-600 tracking-wider">
-                Direct Marketplace
-              </span>
-            </div>
+          <Link href="/" className="flex items-center shrink-0">
+            <TrueDealLogo size="md" priority />
           </Link>
         </div>
 

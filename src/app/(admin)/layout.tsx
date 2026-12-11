@@ -11,6 +11,7 @@ import {
   RefreshCw, CheckCircle2, LineChart, X
 } from "lucide-react";
 import AdminHeader from "@/components/layout/AdminHeader";
+import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
 import { verifyAdminSession, impersonateSellerAction } from "@/lib/admin-actions";
 import { UserSession } from "@/lib/auth-actions";
 
@@ -90,16 +91,19 @@ export default function AdminLayout({
       {/* Sidebar Header */}
       <div className={`h-16 flex items-center ${collapsed ? "justify-center px-2" : "justify-between px-5"} border-b border-gray-800/80 transition-all duration-300`}>
         <div className="flex items-center gap-3 overflow-hidden">
-          <div className="w-9 h-9 bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 rounded-xl flex items-center justify-center font-black text-white text-xs leading-none shrink-0 shadow-md shadow-indigo-500/20">
-            TD
-          </div>
-          {!collapsed && (
-            <div className="flex flex-col overflow-hidden whitespace-nowrap animate-in fade-in duration-200">
+          {collapsed ? (
+            <TrueDealLogo size="xs" darkSurface />
+          ) : (
+            <div className="flex flex-col gap-1 overflow-hidden whitespace-nowrap animate-in fade-in duration-200">
               <div className="flex items-center gap-1.5">
-                <h1 className="font-black text-[15px] text-white tracking-tight">TrueDeal</h1>
-                <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-black uppercase tracking-wider border border-indigo-500/30">Admin</span>
+                <TrueDealLogo size="sm" darkSurface />
+                <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-black uppercase tracking-wider border border-indigo-500/30">
+                  Admin
+                </span>
               </div>
-              <p className="text-[10px] text-gray-400 font-semibold tracking-wide">Master Control Suite</p>
+              <p className="text-[10px] text-gray-400 font-semibold tracking-wide pl-0.5">
+                Master Control Suite
+              </p>
             </div>
           )}
         </div>

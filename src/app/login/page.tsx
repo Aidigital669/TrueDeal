@@ -14,6 +14,7 @@ import {
   EyeOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
 import { loginUserAction } from "@/lib/auth-actions";
 
 function getSafeRedirectPath(raw: string | null): string | null {
@@ -83,18 +84,8 @@ function LoginFormContent() {
       <div className="w-full max-w-[440px] flex flex-col items-center">
         {/* Header Branding */}
         <div className="text-center mb-6">
-          <Link href="/" className="inline-flex items-center gap-2.5 mb-2 group">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-indigo-600 to-purple-600 text-white font-black text-lg flex items-center justify-center shadow-lg shadow-indigo-600/20 group-hover:scale-105 transition-transform">
-              TD
-            </div>
-            <div className="flex flex-col text-left">
-              <span className="text-2xl font-black text-gray-900 tracking-tight leading-none">
-                TrueDeal
-              </span>
-              <span className="text-[10px] font-bold text-gray-400 tracking-wider">
-                Direct Marketplace
-              </span>
-            </div>
+          <Link href="/" className="inline-flex items-center justify-center mb-3 group transition-transform hover:scale-105">
+            <TrueDealLogo size="lg" priority />
           </Link>
           <p className="text-gray-500 font-medium text-xs sm:text-sm">
             {accountType === "customer"

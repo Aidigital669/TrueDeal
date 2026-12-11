@@ -24,6 +24,13 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   title: "TrueDeal Marketplace",
   description: "The premium marketplace for independent businesses, discerning buyers, and professional services.",
+  icons: {
+    icon: "/Logoo.png",
+    apple: "/Logoo.png",
+  },
+  openGraph: {
+    images: [{ url: "/Logoo.png" }],
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

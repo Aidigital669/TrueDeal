@@ -320,7 +320,7 @@ export async function getPublicProductDetails(
         companyName,
         tagline: portfolioDoc?.tagline || `Verified ${portfolioDoc?.businessType || "Seller"} on TrueDeal`,
         about: portfolioDoc?.about || "Verified business on TrueDeal providing authentic products and reliable customer support.",
-        logo: portfolioDoc?.logo || "/truedeal.png",
+        logo: portfolioDoc?.logo || "/Logoo.png",
         bannerImage: portfolioDoc?.bannerImage || "",
         businessType: portfolioDoc?.businessType || "Verified Business",
         city: portfolioDoc?.city || matchedDoc.city || "Pune",

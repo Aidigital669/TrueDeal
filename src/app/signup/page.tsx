@@ -9,6 +9,7 @@ import {
   Sparkles, CheckCircle2, ShieldCheck, ArrowRight, Loader2, Check
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
 import { registerUserAction } from "@/lib/auth-actions";
 
 function getSafeRedirectPath(raw: string | null): string | null {
@@ -119,13 +120,7 @@ function SignupFormContent() {
 
           {/* Top Logo */}
           <div className="relative z-10 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center font-black text-white text-base border border-white/30 shadow-inner">
-              TD
-            </div>
-            <div>
-              <span className="font-black text-xl tracking-tight block leading-none">TrueDeal</span>
-              <span className="text-[10px] font-bold text-indigo-300 uppercase tracking-wider">Enterprise AI Marketplace</span>
-            </div>
+            <TrueDealLogo size="md" darkSurface priority />
           </div>
           
           {/* Value Props */}

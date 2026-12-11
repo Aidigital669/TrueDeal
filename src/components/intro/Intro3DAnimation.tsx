@@ -384,10 +384,12 @@ export function Intro3DAnimation({ onComplete }: Intro3DAnimationProps) {
                 transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
                 className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center text-white relative z-10 border border-white/30 backdrop-blur-xl shadow-2xl"
               >
-                {/* Floating "TD" Insignia */}
-                <span className="font-black text-3xl sm:text-4xl tracking-tight text-white drop-shadow-md">
-                  TD
-                </span>
+                {/* Floating TrueDeal Logo Insignia */}
+                <img
+                  src="/Logoo.png"
+                  alt="TrueDeal"
+                  className="w-20 sm:w-24 h-auto object-contain bg-white/95 rounded-2xl px-2.5 py-1.5 shadow-lg"
+                />
 
                 {/* Sparkling Orbiters */}
                 <motion.div

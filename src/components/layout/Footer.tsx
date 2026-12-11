@@ -9,12 +9,12 @@ export function Footer() {
           
           {/* Left Column: Logo & Copyright */}
           <div className="flex flex-col gap-2 max-w-md">
-            <Link href="/" className="relative block w-32 h-8 mb-1">
+            <Link href="/" className="relative block w-36 h-10 mb-1">
               <Image 
-                src="/truedeal.png" 
+                src="/Logoo.png" 
                 alt="TrueDeal Logo" 
                 fill
-                sizes="128px"
+                sizes="144px"
                 className="object-contain object-left"
               />
             </Link>

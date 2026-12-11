@@ -46,6 +46,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { logoutUserAction } from "@/lib/auth-actions";
 import { Intro3DAnimation } from "@/components/intro/Intro3DAnimation";
+import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
 
 export type ThemeMode = "dark" | "light" | "eye-comfort";
 
@@ -799,14 +800,9 @@ export function ChatGPTInterface({
         <div className={`p-3 border-b flex items-center justify-between gap-2 ${t.sidebarBorder}`}>
           <Link
             href="/"
-            className={`flex items-center gap-2.5 px-2 py-1.5 rounded-lg transition-colors ${t.sidebarHeaderBtn}`}
+            className="flex items-center px-1.5 py-1 rounded-lg transition-colors"
           >
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center font-bold text-xs text-white shadow-xs">
-              TD
-            </div>
-            <span className="font-bold text-sm tracking-tight">
-              TrueDeal
-            </span>
+            <TrueDealLogo size="sm" darkSurface={theme === "dark"} />
           </Link>
 
           {/* Desktop Toggle Sidebar Icon */}

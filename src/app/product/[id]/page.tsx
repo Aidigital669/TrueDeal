@@ -10,6 +10,7 @@ import {
   Package, Zap, Calendar, FileText, Award
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
 import { getPublicProductDetails, placeDirectOrder, PublicProductDetail } from "@/lib/product-actions";
 
 export default function ProductDetailPage({ 
@@ -259,11 +260,8 @@ export default function ProductDetailPage({
               <span className="hidden sm:inline">Back</span>
             </button>
 
-            <Link href="/" className="flex items-center gap-2 shrink-0">
-              <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-600 to-blue-600 text-white flex items-center justify-center font-black text-xs shadow-md">
-                TD
-              </div>
-              <span className="font-extrabold text-base text-gray-900 tracking-tight hidden md:inline">TrueDeal</span>
+            <Link href="/" className="flex items-center shrink-0">
+              <TrueDealLogo size="sm" />
             </Link>
 
             <span className="text-gray-300 hidden sm:inline">/</span>

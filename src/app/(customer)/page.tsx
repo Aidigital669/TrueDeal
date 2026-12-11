@@ -22,7 +22,7 @@ export async function generateMetadata(props: {
         description,
         url: `https://truedeal.in/chat?q=${encodeURIComponent(q)}`,
         siteName: "TrueDeal",
-        images: [{ url: "/truedeal.png" }],
+        images: [{ url: "/Logoo.png" }],
         type: "website",
       },
       twitter: {
