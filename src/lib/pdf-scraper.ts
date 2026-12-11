@@ -10,16 +10,20 @@ import fs from "fs";
 import path from "path";
 import { PDFParse } from "pdf-parse";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
-import { db } from "@/prisma/db";
 import { cleanSellerSlug } from "./slug-utils";
 import { getCategoryFallbackImage } from "./image-extractor";
+import {
+  buildImportedProductDoc,
+  ensureSellerAccountForSlug,
+  persistProductsToPostgres,
+} from "./catalog-import";
 
 function getGeminiApiKey(): string {
   if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.length > 10) {
     return process.env.GEMINI_API_KEY;
   }
   try {
-    const envPath = path.join(process.cwd(), ".env");
+    const envPath = path.join(/*turbopackIgnore: true*/ process.cwd(), ".env");
     if (fs.existsSync(envPath)) {
       const content = fs.readFileSync(envPath, "utf8");
       for (const line of content.split("\n")) {
@@ -33,13 +37,12 @@ function getGeminiApiKey(): string {
 }
 
 const GEMINI_MODELS = [
-  "gemini-3.6-flash",
-  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
   "gemini-3.5-flash-lite",
-  "gemini-3.7-flash",
-  "gemini-3.8-flash",
   "gemini-flash-latest",
-  "gemini-2.5-flash"
+  "gemini-3.6-flash",
+  "gemini-3.1-flash-lite"
 ];
 
 export interface ScrapedPdfItem {
@@ -108,7 +111,7 @@ export interface ScrapePdfOptions {
  * Ensures public/uploads/pdf-extracts directory exists
  */
 function ensureUploadsDirectory(): string {
-  const dir = path.join(process.cwd(), "public", "uploads", "pdf-extracts");
+  const dir = path.join(/*turbopackIgnore: true*/ process.cwd(), "public", "uploads", "pdf-extracts");
   try {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
@@ -677,10 +680,10 @@ export async function scrapePdfCatalog(options: ScrapePdfOptions): Promise<PdfSc
       totalPages = infoRes.total || (pageTexts.length > 0 ? pageTexts.length : 1);
       log(`Detected ${totalPages} page(s) in document.`);
 
-      // 2a. High-Resolution Visual Page Captures (for visual display & authentic photo cropping)
+      // 2a. High-Resolution Visual Page Captures (up to 40 pages for full multi-page extraction)
       try {
         log(`Rendering high-resolution page visual captures for authentic photography extraction...`);
-        const maxPagesToRender = Math.min(totalPages, 16);
+        const maxPagesToRender = Math.min(totalPages, 40);
         const screenshotRes = await parser.getScreenshot({
           scale: 1.0,
           imageBuffer: true,
@@ -816,8 +819,8 @@ CRITICAL EXTRACTION GUIDELINES:
 }`;
 
     // 4. Multi-Page Batch Vision Scanning Pipeline
-    // Micro-batch pages into 2-3 pages per prompt to avoid token limits, timeouts, and rate limits
-    const maxVisionPages = Math.min(totalPages, 16);
+    // Micro-batch pages into 3 pages per prompt with concurrency & time budget so full catalogs scan cleanly
+    const maxVisionPages = Math.min(totalPages, 40);
     const availablePages: number[] = [];
     for (let p = 1; p <= maxVisionPages; p++) {
       if (pageScreenshotsMap.has(p)) availablePages.push(p);
@@ -825,19 +828,22 @@ CRITICAL EXTRACTION GUIDELINES:
 
     let companyData: ScrapedPdfCompany = { name: "Extracted Merchant" };
     let rawItems: any[] = [];
+    const coveredVisionPages = new Set<number>();
 
     const apiKey = getGeminiApiKey();
     if (availablePages.length > 0 && apiKey) {
       log(`Scanning ${availablePages.length} visual page(s) across TrueDeal AI Vision Pipeline...`);
 
-      // Micro-batches: 2-3 pages per request
       const batches: number[][] = [];
       for (let i = 0; i < availablePages.length; i += 3) {
         batches.push(availablePages.slice(i, i + 3));
       }
 
-      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
-        const batchPages = batches[bIdx];
+      const runVisionBatch = async (batchPages: number[], bIdx: number) => {
+        if (Date.now() - startTime > 110_000) {
+          log(`Time budget guard reached before batch ${bIdx + 1}; deferring pages ${batchPages.join(", ")} to local extractor.`);
+          return;
+        }
         const hasCover = batchPages.includes(1);
         log(`Vision Scanning Batch ${bIdx + 1}/${batches.length} (Pages ${batchPages.join(", ")})...`);
 
@@ -923,12 +929,13 @@ Return strictly valid JSON:
           }
         }
 
-        // Try model cascade with 30s timeout
+        // Try model cascade with 25s timeout
         for (const model of GEMINI_MODELS) {
+          if (Date.now() - startTime > 115_000) break;
           try {
             const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
             const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 30000);
+            const timeout = setTimeout(() => controller.abort(), 25000);
 
             const response = await fetch(endpoint, {
               method: "POST",
@@ -962,6 +969,7 @@ Return strictly valid JSON:
                 const bItems = Array.isArray(parsed.items) ? parsed.items : Array.isArray(parsed) ? parsed : [];
                 if (bItems.length > 0) {
                   rawItems.push(...bItems);
+                  for (const bp of batchPages) coveredVisionPages.add(bp);
                   log(`Model [${model}] extracted ${bItems.length} item(s) from pages ${batchPages.join(", ")}.`);
                   break;
                 }
@@ -974,13 +982,25 @@ Return strictly valid JSON:
             log(`Model [${model}] exception: ${err.message}`);
           }
         }
+      };
+
+      const VISION_CONCURRENCY = 2;
+      for (let i = 0; i < batches.length; i += VISION_CONCURRENCY) {
+        if (Date.now() - startTime > 110_000) break;
+        await Promise.all(
+          batches.slice(i, i + VISION_CONCURRENCY).map((batchPages, offset) => runVisionBatch(batchPages, i + offset))
+        );
       }
     }
 
-    // 6. Zero-Failure Local Parser Fallback
-    // If AI was unavailable, busy, or rate-limited:
-    if (!rawItems || rawItems.length === 0) {
-      log(`Activating built-in deterministic local PDF catalog & visual intelligence engine...`);
+    // 6. Zero-Failure Local Parser Fallback & Uncovered Page Recovery
+    const missingPages = totalPages > coveredVisionPages.size;
+    if (!rawItems || rawItems.length === 0 || missingPages) {
+      log(
+        rawItems.length === 0
+          ? `Activating built-in deterministic local PDF catalog & visual intelligence engine...`
+          : `Recovering uncovered PDF pages (${coveredVisionPages.size}/${totalPages} scanned via vision) with local extractor...`
+      );
       const localResult = extractLocalPdfCatalog(
         pageTexts,
         cleanDocText,
@@ -990,9 +1010,21 @@ Return strictly valid JSON:
         pageImagesMap,
         totalPages
       );
-      companyData = localResult.company || companyData;
-      rawItems = localResult.items || [];
-      log(`Local Engine successfully extracted ${rawItems.length} items from document across all pages!`);
+      if (!companyData.name || companyData.name === "Extracted Merchant") {
+        companyData = localResult.company || companyData;
+      }
+      if (rawItems.length === 0) {
+        rawItems = localResult.items || [];
+        log(`Local Engine successfully extracted ${rawItems.length} items from document across all pages!`);
+      } else {
+        const extraItems = (localResult.items || []).filter(
+          (it) => !it.pageNumber || !coveredVisionPages.has(it.pageNumber)
+        );
+        if (extraItems.length > 0) {
+          rawItems.push(...extraItems);
+          log(`Local Engine recovered ${extraItems.length} additional item(s) from uncovered pages.`);
+        }
+      }
     }
 
     // 7. Associate Real Extracted Images & Standardize Items
@@ -1188,49 +1220,25 @@ Return strictly valid JSON:
     if (options.autoImport && products.length > 0) {
       log(`Auto-importing ${products.length} products to Prisma Postgres (sellerSlug: ${sellerSlug})...`);
       try {
-        for (const product of products) {
-          const now = new Date();
-          const doc = {
-            title: product.title,
-            brand: product.brand ?? null,
-            category: product.category ?? null,
-            price: Number(product.price) || 0,
-            originalPrice: product.originalPrice ? Number(product.originalPrice) : null,
-            discount: product.discount ?? null,
-            description: product.description ?? null,
-            sku: product.sku ?? null,
-            specs: product.specs ?? [],
-            aiKeywords: product.aiKeywords ?? [],
-            image: product.primaryImage ?? null,
-            primaryImage: product.primaryImage ?? null,
-            dataUrl: product.dataUrl ?? null,
-            images: Array.isArray(product.images)
-              ? product.images.map((img: any, i: number) =>
-                  typeof img === "string" ? { url: img, isPrimary: i === 0 } : img
-                )
-              : [{ url: product.primaryImage, isPrimary: true }],
-            inventory: product.inventory ?? 25,
-            inStock: product.inStock !== false,
+        await ensureSellerAccountForSlug(options.sellerSlug || sellerSlug, companyData);
+        const docs = products.map((product, idx) =>
+          buildImportedProductDoc(
+            {
+              ...product,
+              sourceType: "pdf_scraper",
+              sourceDocument: filename,
+            },
             sellerSlug,
-            sourceType: "pdf_scraper",
-            sourceDocument: filename,
-            updatedAt: now,
-          };
-
-          const existing = await db.orm.public.Product.where({
-            title: product.title,
-            sellerSlug,
-          }).first();
-
-          if (existing) {
-            await db.orm.public.Product.where({ id: existing.id }).update(doc);
-          } else {
-            await db.orm.public.Product.create({ ...doc, createdAt: now });
-          }
-
-          product.importedToDb = true;
-          totalImported++;
-        }
+            product.brand || companyData.name || "Verified Merchant",
+            `pdf-auto-${Date.now()}-${idx}`,
+            `pdf_${sellerSlug}`
+          )
+        );
+        const persistRes = await persistProductsToPostgres(docs, sellerSlug);
+        totalImported = persistRes.savedCount;
+        products.forEach((p) => {
+          p.importedToDb = true;
+        });
 
         log(`Successfully committed and saved ${totalImported} items directly into Prisma Postgres!`);
       } catch (dbErr: any) {

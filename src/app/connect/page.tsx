@@ -40,19 +40,26 @@ function ConnectWebsiteContent() {
   const [importedStoreName, setImportedStoreName] = useState<string | null>(null);
 
   useEffect(() => {
+    const querySeller = searchParams.get("seller") || searchParams.get("sellerSlug");
+
     getCurrentUserSession().then(s => {
-      if (s) {
+      if (s && !querySeller) {
         setSession(s);
-        if (s.slug && s.slug !== "seller-store") setActiveSellerSlug(s.slug);
+        if (s.slug && s.slug !== "seller-store") {
+          setActiveSellerSlug(s.slug);
+          setPdfTargetSellerSlug((prev) => prev || s.slug || "");
+        }
         if (s.storeName || s.name) setActiveSellerName(s.storeName || s.name);
+      } else if (s) {
+        setSession(s);
       }
     }).catch(() => {});
 
-    const querySeller = searchParams.get("seller") || searchParams.get("sellerSlug");
     if (querySeller && querySeller !== "seller-store") {
       setActiveSellerSlug(querySeller);
+      setPdfTargetSellerSlug((prev) => prev || querySeller);
       if (querySeller.includes("anv")) setActiveSellerName("ANV REEALTY");
-      else setActiveSellerName(querySeller.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()));
+      else setActiveSellerName(querySeller.replace(/[-_]/g, " ").replace(/\b\w/g, c => c.toUpperCase()));
     }
   }, [searchParams]);
 
@@ -109,7 +116,10 @@ function ConnectWebsiteContent() {
   const [pdfSelectedIndices, setPdfSelectedIndices] = useState<number[]>([]);
   const [pdfImportedIndices, setPdfImportedIndices] = useState<number[]>([]);
   const [isBatchImportingPdf, setIsBatchImportingPdf] = useState(false);
+  const [pdfImportProgress, setPdfImportProgress] = useState<string | null>(null);
+  const [pdfAutoImport, setPdfAutoImport] = useState<boolean>(false);
   const [pdfSuccessMessage, setPdfSuccessMessage] = useState<string | null>(null);
+  const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
 
   const handleRunPdfScraper = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -125,6 +135,8 @@ function ConnectWebsiteContent() {
     setIsScrapingPdf(true);
     setPdfResult(null);
     setPdfSuccessMessage(null);
+    setPdfErrorMessage(null);
+    setPdfImportProgress(null);
     setPdfSelectedIndices([]);
     setPdfImportedIndices([]);
     setPdfLogs([
@@ -140,7 +152,7 @@ function ConnectWebsiteContent() {
         formData.append("file", pdfFile);
         formData.append("mode", pdfMode);
         formData.append("sellerSlug", activeSellerSlug);
-        formData.append("autoImport", "false");
+        formData.append("autoImport", pdfAutoImport ? "true" : "false");
         res = await fetch("/api/scrape-pdf", {
           method: "POST",
           body: formData
@@ -153,7 +165,7 @@ function ConnectWebsiteContent() {
             fileUrl: pdfUrl.trim(),
             sellerSlug: activeSellerSlug,
             mode: pdfMode,
-            autoImport: false
+            autoImport: pdfAutoImport
           })
         });
       }
@@ -161,8 +173,14 @@ function ConnectWebsiteContent() {
       let data;
       try {
         data = await res.json();
-      } catch (parseError) {
-        throw new Error("Server returned an invalid response (likely a 413 Payload Too Large error from your hosting provider). Ensure your server/Nginx/Vercel allows large file uploads.");
+      } catch {
+        const errHint =
+          res.status === 413
+            ? "HTTP 413 Payload Too Large — your proxy/Nginx upload limit rejected the PDF size."
+            : res.status === 504 || res.status === 502
+            ? `HTTP ${res.status} Gateway Timeout — the PDF took longer than the reverse-proxy timeout.`
+            : `HTTP ${res.status || 500} — Server returned a non-JSON response.`;
+        throw new Error(errHint);
       }
 
       if (data.logs && Array.isArray(data.logs)) {
@@ -171,16 +189,30 @@ function ConnectWebsiteContent() {
 
       if (data.success) {
         setPdfResult(data);
+        const targetSlug = activeSellerSlug;
+        setPdfTargetSellerSlug(targetSlug);
         if (data.products && data.products.length > 0) {
           setPdfSelectedIndices(data.products.map((_: any, i: number) => i));
+          if (pdfAutoImport && data.stats?.totalImported > 0) {
+            const autoImported = data.products
+              .map((p: any, i: number) => (p.importedToDb ? i : -1))
+              .filter((i: number) => i >= 0);
+            setPdfImportedIndices(autoImported);
+            setImportedSellerSlug(targetSlug);
+            setImportedStoreName(activeSellerName || "TrueDeal Store");
+            setPdfSuccessMessage(
+              `Scraped & imported ${data.stats.totalImported} items into ${activeSellerName || "your"} catalog!`
+            );
+          }
         }
-        // Always default to active logged-in store (Anv Reality)
-        setPdfTargetSellerSlug(activeSellerSlug);
       } else {
-        alert("Extraction failed: " + (data.error || "Unable to parse PDF"));
+        const errMsg = data.error || "Unable to parse PDF";
+        setPdfErrorMessage("Extraction failed: " + errMsg);
+        alert("Extraction failed: " + errMsg);
       }
     } catch (err: any) {
-      alert("Network exception: " + err.message);
+      setPdfErrorMessage(err?.message || "Unexpected network exception while scraping PDF.");
+      alert("PDF scraping error: " + (err?.message || "Network exception"));
     } finally {
       setIsScrapingPdf(false);
     }
@@ -192,8 +224,8 @@ function ConnectWebsiteContent() {
     const primaryUrl =
       (item.primaryImage && !String(item.primaryImage).startsWith("data:image/") ? item.primaryImage : "") ||
       urlImages[0] ||
-      (item.dataUrl && item.dataUrl.length < 80000 ? item.dataUrl : "") ||
-      (item.primaryImage && String(item.primaryImage).length < 80000 ? item.primaryImage : "");
+      (item.dataUrl && String(item.dataUrl).length < 400000 ? item.dataUrl : "") ||
+      (item.primaryImage && String(item.primaryImage).length < 400000 ? item.primaryImage : "");
     const allImagesList =
       urlImages.length > 0 ? urlImages : primaryUrl ? [primaryUrl] : [];
 
@@ -215,51 +247,95 @@ function ConnectWebsiteContent() {
       images: allImagesList,
       specs: item.specs || [],
       aiKeywords: item.aiKeywords || [item.title],
+      sourceType: "pdf_scraper",
     };
   };
 
-  const handleImportPdfItems = async () => {
+  const commitPdfIndicesInChunks = async (indicesToImport: number[]) => {
     if (!pdfResult?.products || pdfResult.products.length === 0) return;
-    const itemsToImport = pdfSelectedIndices.map((i: number) => pdfResult.products[i]).filter(Boolean);
-    if (itemsToImport.length === 0) {
+
+    const validPairs = indicesToImport
+      .map((idx) => ({ idx, item: pdfResult.products[idx] }))
+      .filter((pair) => Boolean(pair.item));
+
+    if (validPairs.length === 0) {
       alert("Please select at least one item to import.");
       return;
     }
 
     setIsBatchImportingPdf(true);
     setPdfSuccessMessage(null);
+    setPdfErrorMessage(null);
 
     const targetSlug = pdfTargetSellerSlug || activeSellerSlug || "anvreeality";
     const storeName =
-      pdfTargetSellerSlug && pdfTargetSellerSlug !== activeSellerSlug && pdfResult?.company?.name
+      pdfTargetSellerSlug &&
+      cleanSellerSlug(pdfTargetSellerSlug) !== cleanSellerSlug(activeSellerSlug) &&
+      pdfResult?.company?.name
         ? pdfResult.company.name
         : activeSellerName || "TrueDeal Store";
-    const brandName = pdfResult?.company?.name || "Verified Brand";
+    const brandName = pdfResult?.company?.name || activeSellerName || "Verified Brand";
+
+    const CHUNK_SIZE = 15;
+    const totalChunks = Math.ceil(validPairs.length / CHUNK_SIZE);
+    let totalSaved = 0;
 
     try {
-      const formattedItems = itemsToImport.map((item: any) =>
-        buildCompactPdfItemPayload(item, targetSlug, brandName)
-      );
+      for (let c = 0; c < totalChunks; c++) {
+        const slice = validPairs.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+        setPdfImportProgress(
+          `Saving batch ${c + 1}/${totalChunks} (${Math.min((c + 1) * CHUNK_SIZE, validPairs.length)} of ${validPairs.length} items)...`
+        );
 
-      const res = await importBatchScrapedProductsAction(formattedItems, targetSlug);
+        const payloadItems = slice.map(({ item }) =>
+          buildCompactPdfItemPayload(item, targetSlug, brandName)
+        );
 
-      if (!res?.success) {
-        alert("Import failed: " + ((res as any)?.error || "Could not save items to database."));
-        return;
+        const apiRes = await fetch("/api/scrape-pdf", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "commit_items",
+            sellerSlug: targetSlug,
+            company: pdfResult?.company,
+            filename: pdfResult?.filename,
+            items: payloadItems,
+          }),
+        });
+
+        const data = await apiRes.json().catch(() => null);
+        if (!apiRes.ok || !data?.success) {
+          throw new Error(
+            data?.error || `Batch ${c + 1} failed with HTTP ${apiRes.status}.`
+          );
+        }
+
+        totalSaved += data.savedCount ?? slice.length;
+        setImportedSellerSlug(data.sellerSlug || targetSlug);
+        setImportedStoreName(storeName);
+        const importedChunkIndices = slice.map((p) => p.idx);
+        setPdfImportedIndices((prev) => Array.from(new Set([...prev, ...importedChunkIndices])));
       }
 
-      setImportedSellerSlug(res.sellerSlug || targetSlug);
-      setImportedStoreName(storeName);
-
-      setPdfImportedIndices(prev => Array.from(new Set([...prev, ...pdfSelectedIndices])));
       setPdfSuccessMessage(
-        `Successfully imported ${res.count ?? itemsToImport.length} items from PDF into ${storeName}'s catalog!`
+        `Successfully imported ${totalSaved} items from PDF into ${storeName}'s catalog!`
       );
     } catch (err: any) {
-      alert("Import failed: " + (err?.message || "Unexpected error while saving items."));
+      const msg = err?.message || "Unexpected error while saving items.";
+      setPdfErrorMessage(
+        totalSaved > 0
+          ? `Partially imported ${totalSaved} items before error: ${msg}`
+          : `Import failed: ${msg}`
+      );
+      alert("Import error: " + msg);
     } finally {
+      setPdfImportProgress(null);
       setIsBatchImportingPdf(false);
     }
+  };
+
+  const handleImportPdfItems = async () => {
+    await commitPdfIndicesInChunks(pdfSelectedIndices);
   };
 
   const SCRAPE_PHASES = [
@@ -385,12 +461,10 @@ function ConnectWebsiteContent() {
         setCreatedProductId(res.productId || `prod-${Date.now()}`);
         setImportSuccessMessage(res.message || `"${singleProduct.title}" imported successfully into your catalog!`);
       } else {
-        setCreatedProductId(`prod-${Date.now()}`);
-        setImportSuccessMessage(`"${singleProduct.title}" imported successfully into your catalog!`);
+        setSingleError((res as any)?.error || "Could not import product into catalog.");
       }
     } catch (error: any) {
-      setCreatedProductId(`prod-${Date.now()}`);
-      setImportSuccessMessage(`"${singleProduct.title}" imported successfully into your catalog!`);
+      setSingleError(error?.message || "Unexpected error while importing product.");
     } finally {
       setIsImporting(false);
     }
@@ -2702,9 +2776,15 @@ function ConnectWebsiteContent() {
 
                 {/* Submit Action */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                  <span className="text-[11px] text-gray-400 font-medium">
-                    Powered by TrueDeal Vision Document Processing
-                  </span>
+                  <label className="flex items-center gap-2 text-xs font-bold text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pdfAutoImport}
+                      onChange={(e) => setPdfAutoImport(e.target.checked)}
+                      className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
+                    />
+                    <span>Auto-import all extracted items directly into my catalog</span>
+                  </label>
                   <Button
                     type="submit"
                     disabled={isScrapingPdf || (pdfInputMode === "file" && !pdfFile) || (pdfInputMode === "url" && !pdfUrl.trim())}
@@ -2749,6 +2829,14 @@ function ConnectWebsiteContent() {
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Error Message Banner */}
+            {pdfErrorMessage && (
+              <div className="p-4 sm:p-5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-bold flex items-center gap-2.5 animate-in fade-in shadow-xs">
+                <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+                <span className="text-xs sm:text-[13px]">{pdfErrorMessage}</span>
               </div>
             )}
 
@@ -2810,12 +2898,14 @@ function ConnectWebsiteContent() {
                         onChange={(e) => setPdfTargetSellerSlug(e.target.value)}
                         className="text-xs font-black text-purple-900 bg-transparent border-none outline-none cursor-pointer"
                       >
-                        <option value={cleanSellerSlug(pdfResult.company.name)}>
-                          ✨ New Merchant Store: {pdfResult.company.name}
-                        </option>
                         <option value={activeSellerSlug}>
                           🏢 Current Store: {activeSellerName}
                         </option>
+                        {cleanSellerSlug(pdfResult.company.name) !== cleanSellerSlug(activeSellerSlug) && (
+                          <option value={cleanSellerSlug(pdfResult.company.name)}>
+                            ✨ New Merchant Store: {pdfResult.company.name}
+                          </option>
+                        )}
                       </select>
                     </div>
                   </div>
@@ -2851,7 +2941,7 @@ function ConnectWebsiteContent() {
                       {isBatchImportingPdf ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Importing {pdfSelectedIndices.length} Items...</span>
+                          <span>{pdfImportProgress || `Importing ${pdfSelectedIndices.length} Items...`}</span>
                         </>
                       ) : (
                         <>
@@ -3018,25 +3108,8 @@ function ConnectWebsiteContent() {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={isImported}
-                            onClick={async () => {
-                              try {
-                                const targetSlug = pdfTargetSellerSlug || activeSellerSlug || "anvreeality";
-                                const brandName = pdfResult?.company?.name || "TrueDeal Verified";
-                                const res = await importBatchScrapedProductsAction(
-                                  [buildCompactPdfItemPayload(item, targetSlug, brandName)],
-                                  targetSlug
-                                );
-                                if (!res?.success) {
-                                  alert("Failed to import item: " + ((res as any)?.error || "Database save error"));
-                                  return;
-                                }
-                                setImportedSellerSlug(res.sellerSlug || targetSlug);
-                                setPdfImportedIndices(prev => Array.from(new Set([...prev, idx])));
-                              } catch (e: any) {
-                                alert("Failed to import item: " + (e?.message || "Unexpected error"));
-                              }
-                            }}
+                            disabled={isImported || isBatchImportingPdf}
+                            onClick={() => commitPdfIndicesInChunks([idx])}
                             className={`rounded-xl text-xs font-bold px-3 sm:px-3.5 h-8 cursor-pointer shrink-0 ${
                               isImported 
                                 ? "bg-gray-100 text-gray-400 border border-gray-200" 

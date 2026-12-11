@@ -2,13 +2,15 @@
 
 import { db } from "@/prisma/db";
 import { and, or } from "@prisma/orm-postgres/orm-client";
-import { cleanSellerSlug } from "@/lib/slug-utils";
+import { cleanSellerSlug, generateUrlSlug } from "@/lib/slug-utils";
 import { revalidatePath } from "next/cache";
-import fs from "fs";
-import path from "path";
 import { getCurrentUserSession } from "@/lib/auth-actions";
-import { getCategoryFallbackImage } from "@/lib/image-extractor";
 import { enhanceScrapedProductsBatchWithPython } from "@/lib/python-image-enhancer";
+import {
+  buildImportedProductDoc,
+  ensureSellerAccountForSlug,
+  persistProductsToPostgres,
+} from "@/lib/catalog-import";
 
 // Seller-scoped In-Memory product registry (keyed by sellerSlug or sellerId)
 const LOCAL_IMPORTED_PRODUCTS_MAP = new Map<string, any[]>();
@@ -51,16 +53,17 @@ export async function seedDefaultProducts() {
 /**
  * Delete all products for the CURRENT LOGGED-IN SELLER only from Postgres & memory.
  */
-export async function clearAllProductsAction() {
+export async function clearAllProductsAction(targetSellerSlug?: string) {
   try {
     const session = await getCurrentUserSession();
-    const slug = cleanSellerSlug(session?.slug || "anvreeality");
+    const rawSlug = targetSellerSlug || session?.slug || "anvreeality";
+    const slugCandidates = Array.from(new Set([rawSlug, cleanSellerSlug(rawSlug), generateUrlSlug(rawSlug)].filter(Boolean)));
     const key = session?.slug || session?.userId || "global";
     LOCAL_IMPORTED_PRODUCTS_MAP.delete(key);
 
     try {
-      await db.orm.public.Product.where({ sellerSlug: slug }).deleteAll();
-      console.log(`Cleared all products for seller "${slug}" in Prisma Postgres.`);
+      await db.orm.public.Product.where((p) => p.sellerSlug.in(slugCandidates)).deleteAll();
+      console.log(`Cleared all products for seller "${rawSlug}" in Prisma Postgres.`);
     } catch (err: any) {
       console.warn("Notice clearing products:", err.message);
     }
@@ -99,7 +102,9 @@ export async function getProducts(options: {
     const rawTarget = options.sellerSlug || session?.slug || "anvreeality";
     const sellerSlug = cleanSellerSlug(rawTarget);
     const sellerKey = session?.slug || sellerSlug;
-    const slugCandidates = Array.from(new Set([rawTarget, sellerSlug]));
+    const slugCandidates = Array.from(
+      new Set([rawTarget, sellerSlug, generateUrlSlug(rawTarget)].filter(Boolean))
+    );
 
     try {
       let query = db.orm.public.Product.where((p) => p.sellerSlug.in(slugCandidates));
@@ -147,42 +152,45 @@ export async function getProducts(options: {
       }
     });
 
-    // 2. Add local memory registry items only if not already present
-    const scopedLocalProducts = LOCAL_IMPORTED_PRODUCTS_MAP.get(sellerKey) || [];
-    scopedLocalProducts.forEach(p => {
+    // 2. Include unsaved in-memory items matching filter/search without breaking SQL pagination
+    let scopedLocalProducts = (LOCAL_IMPORTED_PRODUCTS_MAP.get(sellerKey) || []).filter((p) => {
       const titleKey = (p.title || p.name || "").trim().toLowerCase();
       const pId = p._id ? p._id.toString() : p.id;
-      if (titleKey && seenTitles.has(titleKey)) return;
-      if (pId && !productMap.has(pId)) {
-        if (titleKey) seenTitles.add(titleKey);
-        productMap.set(pId, p);
-      }
+      if (titleKey && seenTitles.has(titleKey)) return false;
+      if (pId && productMap.has(pId)) return false;
+      return true;
     });
 
-    let combinedList = Array.from(productMap.values());
-
-    // Apply Filter on combined list
     if (filter === "Active") {
-      combinedList = combinedList.filter(p => p.isActive && (p.inventory > 0 || p.stock > 0));
+      scopedLocalProducts = scopedLocalProducts.filter((p) => p.isActive && (p.inventory > 0 || p.stock > 0));
     } else if (filter === "Draft") {
-      combinedList = combinedList.filter(p => !p.isActive || p.status === "Draft");
+      scopedLocalProducts = scopedLocalProducts.filter((p) => !p.isActive || p.status === "Draft");
     } else if (filter === "Out of Stock") {
-      combinedList = combinedList.filter(p => p.isActive && (p.inventory <= 0 || p.stock <= 0));
+      scopedLocalProducts = scopedLocalProducts.filter((p) => p.isActive && (p.inventory <= 0 || p.stock <= 0));
     }
 
     if (search) {
       const s = search.toLowerCase();
-      combinedList = combinedList.filter(p => 
-        (p.title || p.name || "").toLowerCase().includes(s) ||
-        (p.brand || "").toLowerCase().includes(s) ||
-        (p.shortDesc || p.description || "").toLowerCase().includes(s)
+      scopedLocalProducts = scopedLocalProducts.filter(
+        (p) =>
+          (p.title || p.name || "").toLowerCase().includes(s) ||
+          (p.brand || "").toLowerCase().includes(s) ||
+          (p.shortDesc || p.description || "").toLowerCase().includes(s)
       );
     }
 
-    totalCount = combinedList.length;
+    const dbCount = totalCount;
+    totalCount = dbCount + scopedLocalProducts.length;
+
+    const pageItems = Array.from(productMap.values());
+    if (pageItems.length < limit && scopedLocalProducts.length > 0) {
+      const localOffset = Math.max(0, skip - dbCount);
+      const remainingSlots = limit - pageItems.length;
+      pageItems.push(...scopedLocalProducts.slice(localOffset, localOffset + remainingSlots));
+    }
 
     // Map to UI product format
-    const formattedProducts = combinedList.slice(skip, skip + limit).map((p) => {
+    const formattedProducts = pageItems.map((p) => {
       let status: "Active" | "Out of Stock" | "Draft" = "Active";
       const inv = typeof p.inventory === "number" ? p.inventory : (parseInt(p.stock) || 10);
       
@@ -268,8 +276,11 @@ export async function getProductById(id: string) {
       };
     }
 
+    const slugCandidates = Array.from(
+      new Set([slug, cleanSellerSlug(slug), generateUrlSlug(slug)].filter(Boolean))
+    );
     const product = await db.orm.public.Product.where((p) =>
-      and(p.sellerSlug.eq(cleanSellerSlug(slug)), or(p.id.eq(id), p.externalId.eq(id)))
+      and(p.sellerSlug.in(slugCandidates), or(p.id.eq(id), p.externalId.eq(id)))
     ).first();
     if (!product) {
       return { success: false, error: "Product not found" };
@@ -407,7 +418,8 @@ export async function saveProduct(data: any, id?: string) {
         });
       }
     } catch (err: any) {
-      console.error("Save product Prisma Postgres notice:", err.message);
+      console.error("Save product Prisma Postgres error:", err?.message || err);
+      return { success: false, error: err?.message || "Failed to save product to Postgres." };
     }
 
     revalidatePath("/dashboard/catalog");
@@ -444,9 +456,11 @@ export async function deleteProduct(id: string) {
 
     // 2. Remove from Prisma Postgres
     try {
-      const normalizedSeller = cleanSellerSlug(sellerSlug);
+      const slugCandidates = Array.from(
+        new Set([sellerSlug, cleanSellerSlug(sellerSlug), generateUrlSlug(sellerSlug)].filter(Boolean))
+      );
       await db.orm.public.Product.where((p) =>
-        and(p.sellerSlug.eq(normalizedSeller), or(p.id.eq(id), p.externalId.eq(id)))
+        and(p.sellerSlug.in(slugCandidates), or(p.id.eq(id), p.externalId.eq(id)))
       ).deleteAll();
     } catch (err: any) {
       console.error("Delete product Prisma Postgres notice:", err.message);
@@ -493,148 +507,6 @@ function resolveDynamicBrand(
   return "TrueDeal Verified";
 }
 
-function buildImportedProductDoc(
-  productData: any,
-  sellerSlug: string,
-  brandName: string,
-  productId: string,
-  diskPrefix: string
-) {
-  let candidateImg =
-    productData.dataUrl && String(productData.dataUrl).startsWith("data:image/")
-      ? String(productData.dataUrl)
-      : productData.primaryImage &&
-        String(productData.primaryImage).trim().length > 0 &&
-        !String(productData.primaryImage).includes("photo-1517336714731-489689fd1ca8")
-      ? String(productData.primaryImage)
-      : productData.image && String(productData.image).trim().length > 0
-      ? String(productData.image)
-      : Array.isArray(productData.images) && productData.images[0]
-      ? String(productData.images[0])
-      : getCategoryFallbackImage(productData.category || "", productData.title);
-
-  let diskUrl = "";
-  if (candidateImg.startsWith("data:image/")) {
-    try {
-      const dir = path.join(/*turbopackIgnore: true*/ process.cwd(), "public", "uploads", "pdf-extracts");
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const b64 = candidateImg.split(",")[1];
-      if (b64) {
-        const buf = Buffer.from(b64, "base64");
-        const uniqueFile = `${diskPrefix}_${Date.now()}_${Math.floor(Math.random() * 1000)}.png`;
-        fs.writeFileSync(path.join(dir, uniqueFile), buf);
-        diskUrl = `/uploads/pdf-extracts/${uniqueFile}`;
-      }
-    } catch (writeErr) {
-      console.warn("Failed saving base64 to disk:", writeErr);
-    }
-  }
-
-  const primaryImg = diskUrl || candidateImg;
-  const rawImages = Array.isArray(productData.images)
-    ? productData.images.filter((u: unknown) => typeof u === "string" && u.trim().length > 0)
-    : [];
-  const allImages: Array<{ url: string; isPrimary: boolean }> =
-    rawImages.length > 0
-      ? rawImages.map((url: string, i: number) => ({ url, isPrimary: i === 0 }))
-      : [{ url: primaryImg, isPrimary: true }];
-
-  if (diskUrl && !allImages.some((img) => img.url === diskUrl)) {
-    allImages.unshift({ url: diskUrl, isPrimary: true });
-  }
-
-  const priceNum = Number(productData.price);
-  const safePrice = Number.isFinite(priceNum) ? priceNum : 0;
-  const origRaw = Number(productData.originalPrice);
-  const safeOrigPrice =
-    Number.isFinite(origRaw) && origRaw > 0
-      ? origRaw
-      : safePrice > 0
-      ? Math.round(safePrice * 1.15)
-      : 0;
-  const inventoryNum = Number(productData.inventory);
-  const inventoryCount = Number.isFinite(inventoryNum) ? Math.round(inventoryNum) : 20;
-  const aiVisRaw = Number(productData.aiVisibility);
-  const aiVis = Number.isFinite(aiVisRaw) && aiVisRaw > 0 ? Math.round(aiVisRaw) : 95;
-  const title = String(productData.title || productData.name || "Untitled Product").trim();
-  const resolvedSourceUrl = String(
-    productData.sourceUrl || productData.buyUrl || productData.productUrl || productData.url || ""
-  );
-
-  return {
-    id: productId,
-    title,
-    name: title,
-    brand: brandName,
-    sellerSlug,
-    portfolioSlug: sellerSlug,
-    modelName: String(productData.model || ""),
-    sku: String(productData.sku || `SKU-${Math.floor(100000 + Math.random() * 900000)}`),
-    shortDesc: String(productData.shortDesc || productData.description || ""),
-    description: String(productData.description || productData.shortDesc || ""),
-    price: safePrice,
-    originalPrice: safeOrigPrice,
-    discount: String(productData.discount || ""),
-    inventory: inventoryCount,
-    category: String(productData.category || "General Merchandise"),
-    type: String(productData.category || "").toLowerCase().includes("service")
-      ? "Service"
-      : "Product",
-    specs: Array.isArray(productData.specs) ? productData.specs : [],
-    deliveryAvailable: true,
-    pickupAvailable: true,
-    deliveryTime: "2-4 Business Days",
-    aiKeywords:
-      Array.isArray(productData.aiKeywords) && productData.aiKeywords.length > 0
-        ? productData.aiKeywords
-        : [title, brandName, String(productData.category || "Store Product")],
-    aiVisibility: aiVis,
-    aiSubtext: aiVis >= 90 ? "AI Optimized & Verified" : "High Visibility",
-    badgeType: "website",
-    sourceType: String(productData.sourceType || "pdf_scraper"),
-    sourceUrl: resolvedSourceUrl,
-    buyUrl: String(productData.buyUrl || resolvedSourceUrl),
-    productUrl: String(productData.productUrl || resolvedSourceUrl),
-    attention: inventoryCount <= 0,
-    sparkles: aiVis >= 90,
-    isActive: true,
-    image: primaryImg,
-    primaryImage: primaryImg,
-    dataUrl:
-      productData.dataUrl || (candidateImg.startsWith("data:image/") ? candidateImg : null),
-    images: allImages,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
-}
-
-async function persistProductsToPostgres(
-  docs: Array<ReturnType<typeof buildImportedProductDoc>>,
-  sellerSlug: string
-) {
-  for (const doc of docs) {
-    const { createdAt: _c, id: extId, ...docFields } = doc;
-    const existing = await db.orm.public.Product.where({
-      title: doc.title,
-      sellerSlug,
-    }).first();
-    if (existing) {
-      await db.orm.public.Product.where({ id: existing.id }).update({
-        ...docFields,
-        externalId: extId,
-        updatedAt: new Date(),
-      });
-    } else {
-      await db.orm.public.Product.create({
-        ...docFields,
-        externalId: extId,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-    }
-  }
-}
-
 /**
  * Import a scraped product directly into seller's dedicated collection.
  */
@@ -663,29 +535,40 @@ export async function importScrapedProductAction(
     productUrl?: string;
     sellerSlug?: string;
     portfolioSlug?: string;
+    sourceType?: string;
+    sourceDocument?: string;
   },
   targetSellerSlug?: string
 ) {
   try {
     let activeProductData = productData;
     let isEnhanced = false;
-    try {
-      const { enhancedProducts, totalEnhanced } = await enhanceScrapedProductsBatchWithPython([productData]);
-      if (enhancedProducts && enhancedProducts.length > 0) {
-        activeProductData = enhancedProducts[0];
-        isEnhanced = totalEnhanced > 0;
+    const candidateUrl = productData.primaryImage || productData.image || "";
+    const shouldEnhanceRemoteUrl =
+      candidateUrl.startsWith("http://") || candidateUrl.startsWith("https://");
+
+    if (shouldEnhanceRemoteUrl) {
+      try {
+        const { enhancedProducts, totalEnhanced } = await enhanceScrapedProductsBatchWithPython([productData]);
+        if (enhancedProducts && enhancedProducts.length > 0) {
+          activeProductData = enhancedProducts[0];
+          isEnhanced = totalEnhanced > 0;
+        }
+      } catch (enhErr) {
+        console.warn("[Catalog Actions] Python image enhancement fallback:", enhErr);
       }
-    } catch (enhErr) {
-      console.warn("[Catalog Actions] Python image enhancement fallback:", enhErr);
     }
 
     const session = await getCurrentUserSession();
+    const rawTarget = targetSellerSlug || session?.slug || activeProductData.sellerSlug || activeProductData.portfolioSlug || "anvreeality";
     const sellerSlug = resolveDynamicSellerSlug(
       targetSellerSlug || session?.slug,
       activeProductData.sourceUrl || activeProductData.buyUrl || activeProductData.productUrl,
       activeProductData.brand,
       targetSellerSlug || activeProductData.sellerSlug || activeProductData.portfolioSlug
     );
+    await ensureSellerAccountForSlug(rawTarget, { name: activeProductData.brand });
+
     const sellerKey = sellerSlug;
     const brandName = resolveDynamicBrand(session?.storeName, activeProductData.brand, sellerSlug);
 
@@ -709,6 +592,7 @@ export async function importScrapedProductAction(
     revalidatePath("/dashboard/catalog");
     revalidatePath("/dashboard");
     revalidatePath("/connect");
+    revalidatePath(`/portfolio/${sellerSlug}`);
 
     return {
       success: true,
@@ -756,6 +640,8 @@ export async function importBatchScrapedProductsAction(
     url?: string;
     sellerSlug?: string;
     portfolioSlug?: string;
+    sourceType?: string;
+    sourceDocument?: string;
   }>,
   targetSellerSlug?: string
 ) {
@@ -766,24 +652,38 @@ export async function importBatchScrapedProductsAction(
   try {
     let effectiveProductsList = productsList;
     let totalEnhanced = 0;
-    try {
-      const res = await enhanceScrapedProductsBatchWithPython(productsList);
-      if (res && res.enhancedProducts && res.enhancedProducts.length > 0) {
-        effectiveProductsList = res.enhancedProducts;
-        totalEnhanced = res.totalEnhanced;
+
+    // Never block batch catalog persistence behind Python subprocess when importing
+    // local PDF crops or large catalogs (> 5 items). Users can enhance cards on-demand.
+    const hasLocalOrPdfImages = productsList.some(
+      (p) =>
+        p.sourceType === "pdf_scraper" ||
+        String(p.primaryImage || p.image || "").startsWith("/uploads/") ||
+        String(p.primaryImage || p.image || "").startsWith("data:image/")
+    );
+    if (!hasLocalOrPdfImages && productsList.length <= 5) {
+      try {
+        const res = await enhanceScrapedProductsBatchWithPython(productsList);
+        if (res && res.enhancedProducts && res.enhancedProducts.length > 0) {
+          effectiveProductsList = res.enhancedProducts;
+          totalEnhanced = res.totalEnhanced;
+        }
+      } catch (enhErr) {
+        console.warn("[Catalog Actions] Python batch image enhancement fallback:", enhErr);
       }
-    } catch (enhErr) {
-      console.warn("[Catalog Actions] Python batch image enhancement fallback:", enhErr);
     }
 
     const session = await getCurrentUserSession();
     const firstItem = effectiveProductsList[0];
+    const rawTarget = targetSellerSlug || session?.slug || firstItem?.sellerSlug || firstItem?.portfolioSlug || "anvreeality";
     const sellerSlug = resolveDynamicSellerSlug(
       targetSellerSlug || session?.slug,
       firstItem?.sourceUrl || firstItem?.buyUrl || firstItem?.productUrl || firstItem?.url,
       firstItem?.brand,
       targetSellerSlug || firstItem?.sellerSlug || firstItem?.portfolioSlug
     );
+    await ensureSellerAccountForSlug(rawTarget, { name: firstItem?.brand });
+
     const sellerKey = sellerSlug;
     const defaultBrand = resolveDynamicBrand(session?.storeName, firstItem?.brand, sellerSlug);
 
@@ -807,19 +707,20 @@ export async function importBatchScrapedProductsAction(
     }
     LOCAL_IMPORTED_PRODUCTS_MAP.set(sellerKey, existingFiltered);
 
-    await persistProductsToPostgres(docsToInsert, sellerSlug);
+    const persistRes = await persistProductsToPostgres(docsToInsert, sellerSlug);
 
     revalidatePath("/dashboard/catalog");
     revalidatePath("/dashboard");
     revalidatePath("/connect");
+    revalidatePath(`/portfolio/${sellerSlug}`);
 
     return {
       success: true,
-      count: docsToInsert.length,
+      count: persistRes.savedCount,
       sellerSlug,
       totalEnhanced,
       enhancedProducts: effectiveProductsList,
-      message: `Successfully imported ${docsToInsert.length} products into Prisma Postgres!`
+      message: `Successfully imported ${persistRes.savedCount} products into Prisma Postgres!`
     };
   } catch (error: any) {
     console.error("importBatchScrapedProductsAction error:", error);

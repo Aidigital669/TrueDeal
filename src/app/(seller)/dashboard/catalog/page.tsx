@@ -50,7 +50,7 @@ function CatalogContent() {
     if (!confirm("Are you sure you want to remove ALL products from your database? This cannot be undone.")) return;
     setIsClearingAll(true);
     try {
-      const res = await clearAllProductsAction();
+      const res = await clearAllProductsAction(sellerParam);
       if (res.success) {
         setProducts([]);
         setTotalCount(0);
@@ -126,13 +126,13 @@ function CatalogContent() {
               <span>Clear All</span>
             </button>
           )}
-          <Link href="/connect?tab=pdf">
+          <Link href={sellerParam ? `/connect?tab=pdf&seller=${encodeURIComponent(sellerParam)}` : "/connect?tab=pdf"}>
             <button className="bg-white hover:bg-purple-50 text-purple-700 hover:text-purple-800 font-bold border border-purple-200 hover:border-purple-300 rounded-xl px-3.5 h-10 text-xs shadow-xs transition-all active:scale-95 flex items-center gap-2 cursor-pointer">
               <FileUp className="w-3.5 h-3.5 text-purple-600" />
               <span>Upload PDF Catalog</span>
             </button>
           </Link>
-          <Link href="/connect">
+          <Link href={sellerParam ? `/connect?seller=${encodeURIComponent(sellerParam)}` : "/connect"}>
             <button className="bg-white hover:bg-gray-50 text-gray-700 hover:text-gray-900 font-bold border border-gray-200 hover:border-gray-300 rounded-xl px-4 h-10 text-xs shadow-xs transition-all active:scale-95 flex items-center gap-2 cursor-pointer">
               <ArrowDownToLine className="w-3.5 h-3.5 text-indigo-600" />
               <span>Import via AI Scraper</span>
