@@ -12,15 +12,9 @@ import {
   ShoppingBag,
   Eye,
   EyeOff,
-  Smartphone,
-  CheckCircle2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  loginUserAction,
-  sendCustomerOtpAction,
-  verifyCustomerOtpAction,
-} from "@/lib/auth-actions";
+import { loginUserAction } from "@/lib/auth-actions";
 
 function getSafeRedirectPath(raw: string | null): string | null {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return null;
@@ -35,18 +29,11 @@ function LoginFormContent() {
   );
 
   const [accountType, setAccountType] = useState<"customer" | "seller">(initialType);
-  const [authMethod, setAuthMethod] = useState<"password" | "otp">("password");
 
   // Password form state
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-
-  // OTP form state
-  const [otpIdentifier, setOtpIdentifier] = useState("");
-  const [otpCode, setOtpCode] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpHint, setOtpHint] = useState("");
 
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -87,65 +74,6 @@ function LoginFormContent() {
     }
   };
 
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage("");
-    setOtpHint("");
-
-    if (!otpIdentifier.trim()) {
-      setErrorMessage("Please enter your mobile number or email address.");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await sendCustomerOtpAction({ identifier: otpIdentifier.trim() });
-      if (res.success && "message" in res) {
-        setOtpSent(true);
-        const hint =
-          "devOtp" in res && res.devOtp
-            ? `${res.message} (Dev OTP: ${res.devOtp})`
-            : res.message || "OTP sent successfully.";
-        setOtpHint(hint);
-      } else {
-        setErrorMessage(("error" in res && res.error) || "Failed to send OTP.");
-      }
-    } catch (err: any) {
-      setErrorMessage(err.message || "An unexpected error occurred.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage("");
-
-    if (!otpCode.trim()) {
-      setErrorMessage("Please enter the 6-digit OTP.");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await verifyCustomerOtpAction({
-        identifier: otpIdentifier.trim(),
-        otp: otpCode.trim(),
-      });
-      if (res.success) {
-        const target = requestedRedirect || res.redirect || "/";
-        router.push(target);
-        router.refresh();
-      } else {
-        setErrorMessage(res.error || "Invalid or expired OTP.");
-      }
-    } catch (err: any) {
-      setErrorMessage(err.message || "An unexpected error occurred.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const signupHref = requestedRedirect
     ? `/signup?type=${accountType}&redirect=${encodeURIComponent(requestedRedirect)}`
     : `/signup?type=${accountType}`;
@@ -170,7 +98,7 @@ function LoginFormContent() {
           </Link>
           <p className="text-gray-500 font-medium text-xs sm:text-sm">
             {accountType === "customer"
-              ? "Sign in with your password or mobile/email OTP"
+              ? "Sign in with your email and password"
               : "Sign in to manage your store, catalog & AI visibility"}
           </p>
         </div>
@@ -178,7 +106,7 @@ function LoginFormContent() {
         {/* Main Authentication Card */}
         <div className="w-full bg-white rounded-3xl shadow-xl shadow-indigo-500/5 border border-gray-200/90 p-5 sm:p-8 backdrop-blur-md">
           {/* Account Type Switcher */}
-          <div className="flex items-center p-1 bg-gray-100 border border-gray-200 rounded-2xl mb-4">
+          <div className="flex items-center p-1 bg-gray-100 border border-gray-200 rounded-2xl mb-5">
             <button
               type="button"
               onClick={() => {
@@ -199,7 +127,6 @@ function LoginFormContent() {
               type="button"
               onClick={() => {
                 setAccountType("seller");
-                setAuthMethod("password");
                 setErrorMessage("");
               }}
               className={`flex-1 py-2 sm:py-2.5 px-2 text-[11px] sm:text-xs font-bold rounded-xl transition-all duration-200 flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer ${
@@ -213,40 +140,6 @@ function LoginFormContent() {
             </button>
           </div>
 
-          {/* Auth Method Toggle (Customer) */}
-          {accountType === "customer" && (
-            <div className="flex items-center justify-center gap-2 mb-5 text-[11px] font-bold">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMethod("password");
-                  setErrorMessage("");
-                }}
-                className={`px-3 py-1 rounded-full transition-colors cursor-pointer ${
-                  authMethod === "password"
-                    ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
-                    : "text-gray-500 hover:text-gray-800"
-                }`}
-              >
-                Email & Password
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMethod("otp");
-                  setErrorMessage("");
-                }}
-                className={`px-3 py-1 rounded-full transition-colors flex items-center gap-1 cursor-pointer ${
-                  authMethod === "otp"
-                    ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
-                    : "text-gray-500 hover:text-gray-800"
-                }`}
-              >
-                <Smartphone className="w-3 h-3" /> Quick OTP Login
-              </button>
-            </div>
-          )}
-
           {/* Error Notice */}
           {errorMessage && (
             <div className="mb-5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2 animate-in fade-in">
@@ -255,179 +148,72 @@ function LoginFormContent() {
             </div>
           )}
 
-          {/* OTP Hint Notice */}
-          {otpHint && (
-            <div className="mb-5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2 animate-in fade-in">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{otpHint}</span>
+          <form className="space-y-4" onSubmit={handleLogin}>
+            {/* Email / ID Field */}
+            <div className="space-y-1">
+              <label className="text-xs font-bold text-gray-700">
+                {accountType === "seller" ? "Seller Work Email or Username" : "Email Address or User ID"}
+              </label>
+              <div className="relative">
+                <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                <input
+                  type="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  placeholder={accountType === "seller" ? "seller@company.com" : "customer@truedeal.in"}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400 text-xs font-semibold text-gray-900 bg-white shadow-2xs"
+                  required
+                  autoFocus
+                />
+              </div>
             </div>
-          )}
 
-          {authMethod === "otp" && accountType === "customer" ? (
-            !otpSent ? (
-              <form className="space-y-4" onSubmit={handleSendOtp}>
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-gray-700">
-                    Mobile Number or Email Address
-                  </label>
-                  <div className="relative">
-                    <Smartphone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                    <input
-                      type="text"
-                      placeholder="+91 98200 12345 or email@example.com"
-                      value={otpIdentifier}
-                      onChange={(e) => setOtpIdentifier(e.target.value)}
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400 text-xs font-semibold text-gray-900 bg-white shadow-2xs"
-                      required
-                      autoFocus
-                    />
-                  </div>
-                </div>
-                <Button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3.5 rounded-xl font-black text-xs shadow-md shadow-indigo-600/20 transition-all flex items-center justify-center gap-2 h-12 cursor-pointer"
+            {/* Password Field */}
+            <div className="space-y-1">
+              <label className="text-xs font-bold text-gray-700">Password</label>
+              <div className="relative">
+                <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                <input
+                  type={showPassword ? "text" : "password"}
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-gray-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400 text-xs font-semibold text-gray-900 bg-white shadow-2xs"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
                 >
-                  {loading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" /> Sending OTP...
-                    </>
-                  ) : (
-                    <>
-                      Send Verification Code <ArrowRight className="w-4 h-4 ml-1" />
-                    </>
-                  )}
-                </Button>
-              </form>
-            ) : (
-              <form className="space-y-4" onSubmit={handleVerifyOtp}>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-gray-700">6-Digit OTP Code</label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpSent(false);
-                        setOtpCode("");
-                        setOtpHint("");
-                      }}
-                      className="text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer"
-                    >
-                      Change number/email
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    placeholder="Enter 6-digit OTP"
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border border-gray-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400 text-sm tracking-widest text-center font-black text-gray-900 bg-white shadow-2xs"
-                    required
-                    autoFocus
-                  />
-                </div>
-                <Button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3.5 rounded-xl font-black text-xs shadow-md shadow-indigo-600/20 transition-all flex items-center justify-center gap-2 h-12 cursor-pointer"
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" /> Verifying OTP...
-                    </>
-                  ) : (
-                    <>
-                      Verify & Sign In <ArrowRight className="w-4 h-4 ml-1" />
-                    </>
-                  )}
-                </Button>
-              </form>
-            )
-          ) : (
-            <form className="space-y-4" onSubmit={handleLogin}>
-              {/* Email / ID Field */}
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-gray-700">
-                  {accountType === "seller" ? "Seller Work Email or Username" : "Email Address or User ID"}
-                </label>
-                <div className="relative">
-                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <input
-                    type="text"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    placeholder={accountType === "seller" ? "seller@company.com" : "customer@truedeal.in"}
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400 text-xs font-semibold text-gray-900 bg-white shadow-2xs"
-                    required
-                    autoFocus
-                  />
-                </div>
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
+            </div>
 
-              {/* Password Field */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-gray-700">Password</label>
-                  {accountType === "customer" && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMethod("otp");
-                        setOtpIdentifier(email);
-                        setErrorMessage("");
-                      }}
-                      className="text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer"
-                    >
-                      Use OTP instead?
-                    </button>
-                  )}
-                </div>
-                <div className="relative">
-                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-gray-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400 text-xs font-semibold text-gray-900 bg-white shadow-2xs"
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Submit Button */}
-              <Button
-                type="submit"
-                disabled={loading}
-                className={`w-full text-white py-3.5 rounded-xl font-black text-xs shadow-md transition-all flex items-center justify-center gap-2 h-12 cursor-pointer active:scale-98 ${
-                  accountType === "seller"
-                    ? "bg-black hover:bg-gray-800"
-                    : "bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20"
-                }`}
-              >
-                {loading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" /> Signing in...
-                  </>
-                ) : (
-                  <>
-                    Sign In to Account <ArrowRight className="w-4 h-4 ml-1" />
-                  </>
-                )}
-              </Button>
-            </form>
-          )}
+            {/* Submit Button */}
+            <Button
+              type="submit"
+              disabled={loading}
+              className={`w-full text-white py-3.5 rounded-xl font-black text-xs shadow-md transition-all flex items-center justify-center gap-2 h-12 cursor-pointer active:scale-98 ${
+                accountType === "seller"
+                  ? "bg-black hover:bg-gray-800"
+                  : "bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20"
+              }`}
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" /> Signing in...
+                </>
+              ) : (
+                <>
+                  Sign In to Account <ArrowRight className="w-4 h-4 ml-1" />
+                </>
+              )}
+            </Button>
+          </form>
         </div>
 
         {/* Footer Link */}
