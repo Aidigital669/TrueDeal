@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { scrapePdfCatalog } from "@/lib/pdf-scraper";
-import { getCurrentUserSession } from "@/lib/auth-actions";
+import { resolveAuthenticatedSellerScope } from "@/lib/auth-actions";
 import { cleanSellerSlug } from "@/lib/slug-utils";
 import {
   buildImportedProductDoc,
@@ -20,8 +20,15 @@ export async function POST(req: NextRequest) {
       const formData = await req.formData();
       const file = formData.get("file") as File | null;
       const fileUrl = formData.get("fileUrl") as string | null;
-      const session = await getCurrentUserSession().catch(() => null);
-      const sellerSlug = (formData.get("sellerSlug") as string) || session?.slug || "anvreeality";
+      const requestedSlug = (formData.get("sellerSlug") as string) || undefined;
+      const scope = await resolveAuthenticatedSellerScope(requestedSlug);
+      if (!scope.authorized || !scope.slug) {
+        return NextResponse.json(
+          { success: false, error: "Unauthorized: Please sign in as a seller to scrape PDFs." },
+          { status: 401 }
+        );
+      }
+      const sellerSlug = scope.slug;
       const mode = (formData.get("mode") as any) || "auto";
       const autoImport = formData.get("autoImport") === "true";
 
@@ -92,10 +99,17 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const session = await getCurrentUserSession().catch(() => null);
-      const rawTargetSlug = sellerSlug || session?.slug || "anvreeality";
+      const scope = await resolveAuthenticatedSellerScope(sellerSlug);
+      if (!scope.authorized || !scope.slug) {
+        return NextResponse.json(
+          { success: false, error: "Unauthorized: Please sign in as a seller to import items." },
+          { status: 401 }
+        );
+      }
+
+      const rawTargetSlug = scope.slug;
       const cleanSlug = await ensureSellerAccountForSlug(rawTargetSlug, company);
-      const defaultBrand = company?.name || session?.storeName || "Verified Brand";
+      const defaultBrand = scope.user?.storeName || company?.name || "Verified Brand";
 
       const docs = items.map((item: any, idx: number) =>
         buildImportedProductDoc(
@@ -136,8 +150,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const session = await getCurrentUserSession().catch(() => null);
-    const resolvedSlug = sellerSlug || session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope(sellerSlug);
+    if (!scope.authorized || !scope.slug) {
+      return NextResponse.json(
+        { success: false, error: "Unauthorized: Please sign in as a seller to scrape PDFs." },
+        { status: 401 }
+      );
+    }
+    const resolvedSlug = scope.slug;
 
     const result = await scrapePdfCatalog({
       fileUrl: fileUrl?.trim(),

@@ -4,7 +4,7 @@ import { db } from "@/prisma/db";
 import { and, or } from "@prisma/orm-postgres/orm-client";
 import { cleanSellerSlug, generateUrlSlug, getSellerProductCollectionName } from "./slug-utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentUserSession } from "./auth-actions";
+import { getCurrentUserSession, resolveAuthenticatedSellerScope } from "./auth-actions";
 import { cookies } from "next/headers";
 import { runPythonImageEnhancer } from "./python-image-enhancer";
 import { isHttpsRequest } from "./cookie-utils";
@@ -199,13 +199,17 @@ function pickPortfolioFields(data: Record<string, any>) {
 /**
  * Fetch portfolio for the seller dashboard editor from Prisma Postgres
  */
-export async function getSellerPortfolio(): Promise<{ success: boolean; portfolio: PortfolioData }> {
+export async function getSellerPortfolio(): Promise<{ success: boolean; portfolio: PortfolioData; error?: string }> {
   try {
-    const session = await getCurrentUserSession();
-    const slug = session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope();
+    if (!scope.authorized || !scope.slug || !scope.user) {
+      return { success: false, portfolio: DEFAULT_PORTFOLIO, error: "Unauthorized" };
+    }
+    const session = scope.user;
+    const slug = scope.slug;
 
     let portfolioDoc: any = await db.orm.public.Portfolio.where((p) =>
-      session?.userId ? or(p.slug.eq(slug), p.userId.eq(session.userId)) : p.slug.eq(slug)
+      session.userId ? or(p.slug.eq(slug), p.userId.eq(session.userId)) : p.slug.eq(slug)
     ).first();
 
     if (!portfolioDoc) {
@@ -266,8 +270,12 @@ export async function saveSellerPortfolio(
   data: Partial<PortfolioData>
 ): Promise<{ success: boolean; slug?: string; error?: string }> {
   try {
-    const session = await getCurrentUserSession();
-    const rawSlug = data.slug || session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope(data.slug);
+    if (!scope.authorized || !scope.user) {
+      return { success: false, error: "Unauthorized: Please sign in as a seller." };
+    }
+    const session = scope.user;
+    const rawSlug = (scope.isAdmin ? data.slug : null) || scope.slug || data.companyName || "company-portfolio";
     const newSlug =
       rawSlug
         .toLowerCase()
@@ -688,8 +696,12 @@ export async function importScrapedPortfolioAction(companyData: any) {
  */
 export async function importScrapedReviewsAction(reviews: Array<any>) {
   try {
-    const session = await getCurrentUserSession();
-    const slug = session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope();
+    if (!scope.authorized || !scope.slug || !scope.user) {
+      return { success: false, error: "Unauthorized" };
+    }
+    const session = scope.user;
+    const slug = scope.slug;
 
     const formattedReviews: PortfolioReview[] = (reviews || []).map((r, idx) => ({
       id: `rev-${Date.now()}-${idx}`,
@@ -777,7 +789,8 @@ export async function importScrapedGalleryAction(gallery: Array<any>) {
         updatedAt: new Date(),
       });
     } else {
-      const slug = resolved.session.slug || "anvreeality";
+      const slug = resolved.session.slug;
+      if (!slug) return { success: false, error: "No seller slug associated with this account" };
       await db.orm.public.Portfolio.upsert({
         conflictOn: { slug },
         create: {
@@ -827,7 +840,8 @@ export async function importScrapedFaqsAction(faqs: Array<any>) {
         updatedAt: new Date(),
       });
     } else {
-      const slug = resolved.session.slug || "anvreeality";
+      const slug = resolved.session.slug;
+      if (!slug) return { success: false, error: "No seller slug associated with this account" };
       await db.orm.public.Portfolio.upsert({
         conflictOn: { slug },
         create: {
@@ -885,7 +899,8 @@ export async function importScrapedCompanyProfileAction(companyData: any) {
         updatedAt: new Date(),
       } as any);
     } else {
-      const slug = resolved.session.slug || "anvreeality";
+      const slug = resolved.session.slug;
+      if (!slug) return { success: false, error: "No seller slug associated with this account" };
       await db.orm.public.Portfolio.upsert({
         conflictOn: { slug },
         create: {

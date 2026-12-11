@@ -990,6 +990,41 @@ export async function getCurrentUserAction(): Promise<{ success: boolean; user: 
 }
 
 /**
+ * Resolve strictly scoped vendor slug for authenticated seller/admin portals.
+ * - Normal vendors ("seller") are strictly isolated to their own Postgres Seller slug.
+ * - Admins ("admin") may inspect another seller via `requestedSellerSlug`.
+ * - Unauthenticated/customer callers receive `authorized: false, slug: null` (never defaults to "anvreeality").
+ */
+export async function resolveAuthenticatedSellerScope(requestedSellerSlug?: string): Promise<{
+  authorized: boolean;
+  isAdmin: boolean;
+  slug: string | null;
+  user: UserSession | null;
+}> {
+  const res = await getCurrentUserAction();
+  const user = res.user;
+  if (!user || (user.role !== "seller" && user.role !== "admin")) {
+    return { authorized: false, isAdmin: false, slug: null, user: null };
+  }
+
+  const isAdmin = user.role === "admin";
+  if (isAdmin) {
+    const cleanReq = requestedSellerSlug?.trim();
+    const slug =
+      cleanReq && cleanReq !== "seller-store" && cleanReq !== "default"
+        ? cleanReq
+        : user.slug || null;
+    return { authorized: true, isAdmin: true, slug, user };
+  }
+
+  const ownSlug =
+    user.slug && user.slug !== "seller-store" && user.slug !== "default"
+      ? user.slug
+      : null;
+  return { authorized: true, isAdmin: false, slug: ownSlug, user };
+}
+
+/**
  * Update Customer Profile
  */
 export async function updateCustomerProfileAction(data: {

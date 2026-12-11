@@ -4,7 +4,7 @@ import { db } from "@/prisma/db";
 import { and, or } from "@prisma/orm-postgres/orm-client";
 import { cleanSellerSlug, generateUrlSlug } from "@/lib/slug-utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentUserSession } from "@/lib/auth-actions";
+import { getCurrentUserSession, resolveAuthenticatedSellerScope } from "@/lib/auth-actions";
 import { enhanceScrapedProductsBatchWithPython } from "@/lib/python-image-enhancer";
 import {
   buildImportedProductDoc,
@@ -35,8 +35,11 @@ export async function getLocalImportedProducts(sellerKey?: string) {
  */
 export async function seedDefaultProducts() {
   try {
-    const session = await getCurrentUserSession();
-    const slug = cleanSellerSlug(session?.slug || "anvreeality");
+    const scope = await resolveAuthenticatedSellerScope();
+    if (!scope.authorized || !scope.slug) {
+      return { success: false, seeded: false, error: "Unauthorized" };
+    }
+    const slug = cleanSellerSlug(scope.slug);
     const counts = await db.orm.public.Product.where({ sellerSlug: slug }).aggregate((a) => ({
       c: a.count(),
     }));
@@ -55,11 +58,16 @@ export async function seedDefaultProducts() {
  */
 export async function clearAllProductsAction(targetSellerSlug?: string) {
   try {
-    const session = await getCurrentUserSession();
-    const rawSlug = targetSellerSlug || session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope(targetSellerSlug);
+    if (!scope.authorized || !scope.slug) {
+      return { success: false, error: "Unauthorized: Seller session required." };
+    }
+    const rawSlug = scope.slug;
     const slugCandidates = Array.from(new Set([rawSlug, cleanSellerSlug(rawSlug), generateUrlSlug(rawSlug)].filter(Boolean)));
-    const key = session?.slug || session?.userId || "global";
+    const key = scope.user?.slug || scope.user?.userId || rawSlug;
     LOCAL_IMPORTED_PRODUCTS_MAP.delete(key);
+    LOCAL_IMPORTED_PRODUCTS_MAP.delete(rawSlug);
+    LOCAL_IMPORTED_PRODUCTS_MAP.delete(cleanSellerSlug(rawSlug));
 
     try {
       await db.orm.public.Product.where((p) => p.sellerSlug.in(slugCandidates)).deleteAll();
@@ -98,10 +106,14 @@ export async function getProducts(options: {
     let dbProducts: any[] = [];
     let totalCount = 0;
 
-    const session = await getCurrentUserSession();
-    const rawTarget = options.sellerSlug || session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope(options.sellerSlug);
+    if (!scope.authorized || !scope.slug) {
+      return { success: true, products: [], total: 0, page: 1, limit, totalPages: 1 };
+    }
+
+    const rawTarget = scope.slug;
     const sellerSlug = cleanSellerSlug(rawTarget);
-    const sellerKey = session?.slug || sellerSlug;
+    const sellerKey = scope.user?.slug || rawTarget;
     const slugCandidates = Array.from(
       new Set([rawTarget, sellerSlug, generateUrlSlug(rawTarget)].filter(Boolean))
     );
@@ -242,8 +254,11 @@ export async function getProducts(options: {
  */
 export async function getProductById(id: string) {
   try {
-    const session = await getCurrentUserSession();
-    const slug = session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope();
+    if (!scope.authorized || !scope.slug) {
+      return { success: false, error: "Unauthorized" };
+    }
+    const slug = scope.slug;
     const sellerKey = slug;
     const localList = LOCAL_IMPORTED_PRODUCTS_MAP.get(sellerKey) || [];
     const localMatch = localList.find(p => p.id === id || p._id?.toString() === id);
@@ -330,9 +345,13 @@ export async function getProductById(id: string) {
  */
 export async function saveProduct(data: any, id?: string) {
   try {
-    const session = await getCurrentUserSession();
-    const isAnv = session?.slug === "anvreeality" || session?.email === "contact@anvreealty.com";
-    const sellerSlug = session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope();
+    if (!scope.authorized || !scope.slug || !scope.user) {
+      return { success: false, error: "Unauthorized: Please sign in as a seller to save products." };
+    }
+    const session = scope.user;
+    const isAnv = scope.slug === "anvreeality" || session.email === "contact@anvreealty.com";
+    const sellerSlug = scope.slug;
     const sellerKey = sellerSlug;
     const sellerBrand = data.brand || session?.storeName || (isAnv ? "ANV REEALTY" : "Verified Merchant");
 
@@ -435,8 +454,11 @@ export async function saveProduct(data: any, id?: string) {
  */
 export async function deleteProduct(id: string) {
   try {
-    const session = await getCurrentUserSession();
-    const sellerSlug = session?.slug || "anvreeality";
+    const scope = await resolveAuthenticatedSellerScope();
+    if (!scope.authorized || !scope.slug) {
+      return { success: false, error: "Unauthorized: Seller session required." };
+    }
+    const sellerSlug = scope.slug;
     const sellerKey = sellerSlug;
 
     // 1. Remove from local memory registry
@@ -559,14 +581,20 @@ export async function importScrapedProductAction(
       }
     }
 
-    const session = await getCurrentUserSession();
-    const rawTarget = targetSellerSlug || session?.slug || activeProductData.sellerSlug || activeProductData.portfolioSlug || "anvreeality";
-    const sellerSlug = resolveDynamicSellerSlug(
-      targetSellerSlug || session?.slug,
-      activeProductData.sourceUrl || activeProductData.buyUrl || activeProductData.productUrl,
-      activeProductData.brand,
-      targetSellerSlug || activeProductData.sellerSlug || activeProductData.portfolioSlug
-    );
+    const scope = await resolveAuthenticatedSellerScope(targetSellerSlug);
+    if (!scope.authorized || !scope.user) {
+      return { success: false, error: "Unauthorized: Please sign in as a seller to import products." };
+    }
+    const session = scope.user;
+    const rawTarget =
+      (scope.isAdmin ? targetSellerSlug : null) ||
+      scope.slug ||
+      activeProductData.sellerSlug ||
+      activeProductData.portfolioSlug;
+    if (!rawTarget) {
+      return { success: false, error: "No seller store associated with this account." };
+    }
+    const sellerSlug = cleanSellerSlug(rawTarget);
     await ensureSellerAccountForSlug(rawTarget, { name: activeProductData.brand });
 
     const sellerKey = sellerSlug;
@@ -673,15 +701,21 @@ export async function importBatchScrapedProductsAction(
       }
     }
 
-    const session = await getCurrentUserSession();
+    const scope = await resolveAuthenticatedSellerScope(targetSellerSlug);
+    if (!scope.authorized || !scope.user) {
+      return { success: false, count: 0, error: "Unauthorized: Please sign in as a seller to import products." };
+    }
+    const session = scope.user;
     const firstItem = effectiveProductsList[0];
-    const rawTarget = targetSellerSlug || session?.slug || firstItem?.sellerSlug || firstItem?.portfolioSlug || "anvreeality";
-    const sellerSlug = resolveDynamicSellerSlug(
-      targetSellerSlug || session?.slug,
-      firstItem?.sourceUrl || firstItem?.buyUrl || firstItem?.productUrl || firstItem?.url,
-      firstItem?.brand,
-      targetSellerSlug || firstItem?.sellerSlug || firstItem?.portfolioSlug
-    );
+    const rawTarget =
+      (scope.isAdmin ? targetSellerSlug : null) ||
+      scope.slug ||
+      firstItem?.sellerSlug ||
+      firstItem?.portfolioSlug;
+    if (!rawTarget) {
+      return { success: false, count: 0, error: "No seller store associated with this account." };
+    }
+    const sellerSlug = cleanSellerSlug(rawTarget);
     await ensureSellerAccountForSlug(rawTarget, { name: firstItem?.brand });
 
     const sellerKey = sellerSlug;

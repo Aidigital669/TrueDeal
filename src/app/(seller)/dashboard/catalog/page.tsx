@@ -413,13 +413,13 @@ function ProductRow({ id, name, image, badgeType, category, price, stock, status
       </div>
 
       {/* 6. UPDATED (col-span-1) */}
-      <div className="col-span-1 w-full lg:w-auto">
+      <div className="col-span-1 w-full lg:w-auto overflow-hidden">
         <span className="lg:hidden text-[10px] font-bold text-gray-500 uppercase tracking-wider block mb-1">Updated</span>
-        <span className="text-xs font-semibold text-gray-500 whitespace-nowrap">{updated}</span>
+        <span className="text-xs font-semibold text-gray-500 whitespace-nowrap truncate block">{updated}</span>
       </div>
 
       {/* 7. ACTIONS (col-span-1) */}
-      <div className="col-span-1 flex items-center justify-start lg:justify-end gap-1.5 w-full lg:w-auto mt-2 lg:mt-0">
+      <div className="col-span-1 flex items-center justify-start lg:justify-end gap-1 w-full lg:w-auto mt-2 lg:mt-0 shrink-0">
         <Link href={`/product/${id}`} target="_blank" title="View live public product page">
           <Button variant="ghost" size="icon" className="h-8 w-8 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg">
             <Eye className="w-3.5 h-3.5" />

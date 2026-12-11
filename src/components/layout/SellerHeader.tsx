@@ -139,7 +139,7 @@ export default function SellerHeader({
                 setSearchQuery(e.target.value);
                 setSearchOpen(true);
               }}
-              className="pl-10 pr-4 py-2 w-72 lg:w-84 bg-gray-50/80 hover:bg-gray-100/80 focus:bg-white border border-gray-200 rounded-xl text-xs font-semibold text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all shadow-xs"
+              className="pl-10 pr-4 py-2 w-56 lg:w-64 2xl:w-80 bg-gray-50/80 hover:bg-gray-100/80 focus:bg-white border border-gray-200 rounded-xl text-xs font-semibold text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all shadow-xs"
             />
           </form>
 
@@ -204,7 +204,7 @@ export default function SellerHeader({
       <div className="flex items-center gap-3 sm:gap-5">
         
         {/* Top Nav Links */}
-        <nav className="hidden xl:flex items-center gap-5 text-xs font-bold text-gray-600 uppercase tracking-wider">
+        <nav className="hidden 2xl:flex items-center gap-5 text-xs font-bold text-gray-600 uppercase tracking-wider shrink-0">
           <Link href="/dashboard/insights" className="hover:text-indigo-600 transition-colors">Analytics</Link>
           <Link href="/dashboard/ai" className="hover:text-indigo-600 transition-colors">AI Visibility</Link>
           <Link href="/dashboard/catalog" className="hover:text-indigo-600 transition-colors">Inventory</Link>
@@ -398,13 +398,15 @@ export default function SellerHeader({
                   <Settings className="w-4 h-4 text-gray-500" /> Account Settings
                 </Link>
 
-                <Link
-                  href="/admin"
-                  onClick={() => setProfileOpen(false)}
-                  className="p-2.5 rounded-xl bg-indigo-50/80 hover:bg-indigo-100 text-xs font-bold text-indigo-700 flex items-center gap-2.5 transition-colors"
-                >
-                  <ShieldCheck className="w-4 h-4 text-indigo-600" /> Master Admin Suite
-                </Link>
+                {session?.role === "admin" && (
+                  <Link
+                    href="/admin"
+                    onClick={() => setProfileOpen(false)}
+                    className="p-2.5 rounded-xl bg-indigo-50/80 hover:bg-indigo-100 text-xs font-bold text-indigo-700 flex items-center gap-2.5 transition-colors"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-indigo-600" /> Master Admin Suite
+                  </Link>
+                )}
 
                 <div className="border-t border-gray-100 pt-1 mt-1">
                   <Link

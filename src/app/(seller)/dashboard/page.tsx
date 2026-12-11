@@ -16,8 +16,8 @@ export default async function DashboardPage({
   searchParams?: Promise<{ seller?: string; sellerSlug?: string }>;
 }) {
   let session = null;
-  let companyName = "ANV REEALTY";
-  let tagline = "Verified Real Estate & Architecture Partner";
+  let companyName = "My Store";
+  let tagline = "Manage your verified catalog & public storefront";
   let websiteConnected = false;
   let websiteUrl = "";
   let totalProducts = 0;
@@ -26,7 +26,7 @@ export default async function DashboardPage({
   let catalogHealth = 100;
   let warnings = 0;
   let topOfferings: any[] = [];
-  let sellerSlug = "anvreeality";
+  let sellerSlug = "";
   let portfolio: any = null;
   let seller: any = null;
 
@@ -34,17 +34,23 @@ export default async function DashboardPage({
     const resolvedSearchParams = searchParams ? await searchParams : {};
     const querySeller = resolvedSearchParams.seller || resolvedSearchParams.sellerSlug;
 
-    session = await getCurrentUserSession();
+    const { resolveAuthenticatedSellerScope } = await import("@/lib/auth-actions");
+    const scope = await resolveAuthenticatedSellerScope(querySeller);
+    session = scope.user;
 
-    let targetSlug = querySeller || session?.slug;
-    if (!targetSlug || targetSlug === "seller-store" || targetSlug === "default") {
-      targetSlug = "anvreeality";
+    if (!scope.authorized || !scope.slug) {
+      return (
+        <div className="p-8 text-center text-sm font-semibold text-gray-500">
+          Please sign in to your Seller Store account to view your dashboard.
+        </div>
+      );
     }
 
     const { cleanSellerSlug, generateUrlSlug } = await import("@/lib/slug-utils");
+    const targetSlug = scope.slug;
     const isAnv =
       targetSlug === "anvreeality" ||
-      (!querySeller && session?.email === "contact@anvreealty.com");
+      (!scope.isAdmin && session?.email === "contact@anvreealty.com");
     const isAyurmor =
       targetSlug === "ayurmor" ||
       targetSlug === "ayurmor-more" ||
@@ -56,7 +62,7 @@ export default async function DashboardPage({
       new Set([sellerSlug, generateUrlSlug(sellerSlug), cleanSellerSlug(sellerSlug)].filter(Boolean))
     );
 
-    if (session?.userId && !querySeller) {
+    if (session?.userId && !scope.isAdmin) {
       portfolio = await db.orm.public.Portfolio.where((p) =>
         or(p.userId.eq(session!.userId), p.slug.in(slugCandidates))
       ).first();
@@ -145,7 +151,7 @@ export default async function DashboardPage({
   const hour = new Date().getHours();
   const greetingTime = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const viewsCount = totalProducts > 0 ? (totalProducts * 18 + 24).toLocaleString() : "0";
-  const liveStoreSlug = portfolio?.slug || seller?.slug || session?.slug || sellerSlug || "anvreeality";
+  const liveStoreSlug = portfolio?.slug || seller?.slug || session?.slug || sellerSlug;
 
   return (
     <div className="flex flex-col gap-8 w-full pb-10 font-sans">

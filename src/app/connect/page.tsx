@@ -23,7 +23,7 @@ import {
   importScrapedFaqsAction, 
   importScrapedCompanyProfileAction 
 } from "@/lib/portfolio-actions";
-import { getCurrentUserSession, setActiveSellerSessionAction } from "@/lib/auth-actions";
+import { getCurrentUserAction, setActiveSellerSessionAction } from "@/lib/auth-actions";
 import { cleanSellerSlug } from "@/lib/slug-utils";
 
 function ConnectWebsiteContent() {
@@ -33,35 +33,49 @@ function ConnectWebsiteContent() {
 
   // Active Seller Context State
   const [session, setSession] = useState<any>(null);
-  const [activeSellerSlug, setActiveSellerSlug] = useState<string>("anvreeality");
-  const [activeSellerName, setActiveSellerName] = useState<string>("ANV REEALTY");
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [activeSellerSlug, setActiveSellerSlug] = useState<string>("");
+  const [activeSellerName, setActiveSellerName] = useState<string>("My Store");
   const [pdfTargetSellerSlug, setPdfTargetSellerSlug] = useState<string>("");
   const [importedSellerSlug, setImportedSellerSlug] = useState<string | null>(null);
   const [importedStoreName, setImportedStoreName] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     const querySeller = searchParams.get("seller") || searchParams.get("sellerSlug");
 
-    getCurrentUserSession().then(s => {
-      if (s && !querySeller) {
-        setSession(s);
-        if (s.slug && s.slug !== "seller-store") {
-          setActiveSellerSlug(s.slug);
-          setPdfTargetSellerSlug((prev) => prev || s.slug || "");
+    getCurrentUserAction()
+      .then((res) => {
+        if (!active) return;
+        const s = res.user;
+        if (!res.success || !s || (s.role !== "seller" && s.role !== "admin")) {
+          router.replace("/login?type=seller&redirect=%2Fconnect");
+          return;
         }
-        if (s.storeName || s.name) setActiveSellerName(s.storeName || s.name);
-      } else if (s) {
         setSession(s);
-      }
-    }).catch(() => {});
 
-    if (querySeller && querySeller !== "seller-store") {
-      setActiveSellerSlug(querySeller);
-      setPdfTargetSellerSlug((prev) => prev || querySeller);
-      if (querySeller === "anvreeality") setActiveSellerName("ANV REEALTY");
-      else setActiveSellerName(querySeller.replace(/[-_]/g, " ").replace(/\b\w/g, c => c.toUpperCase()));
-    }
-  }, [searchParams]);
+        const useAdminQuery =
+          s.role === "admin" && querySeller && querySeller !== "seller-store" && querySeller !== "default";
+        const resolvedSlug = useAdminQuery ? querySeller! : s.slug || "";
+        const resolvedName = useAdminQuery
+          ? querySeller === "anvreeality"
+            ? "ANV REEALTY"
+            : querySeller!.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+          : s.storeName || s.name || "My Store";
+
+        setActiveSellerSlug(resolvedSlug);
+        setActiveSellerName(resolvedName);
+        setPdfTargetSellerSlug((prev) => prev || resolvedSlug);
+        setAuthReady(true);
+      })
+      .catch(() => {
+        if (active) router.replace("/login?type=seller&redirect=%2Fconnect");
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [searchParams, router]);
 
   // Mode Selection: "single" for 1-click product URL import, "full" for whole website crawl, "pdf" for PDF file upload
   const [scrapeMode, setScrapeMode] = useState<"single" | "full" | "pdf">(initialTab);
@@ -267,7 +281,12 @@ function ConnectWebsiteContent() {
     setPdfSuccessMessage(null);
     setPdfErrorMessage(null);
 
-    const targetSlug = pdfTargetSellerSlug || activeSellerSlug || "anvreeality";
+    const targetSlug = pdfTargetSellerSlug || activeSellerSlug;
+    if (!targetSlug) {
+      alert("Store session is still loading. Please refresh or sign in again.");
+      setIsBatchImportingPdf(false);
+      return;
+    }
     const storeName =
       pdfTargetSellerSlug &&
       cleanSellerSlug(pdfTargetSellerSlug) !== cleanSellerSlug(activeSellerSlug) &&
@@ -907,13 +926,24 @@ function ConnectWebsiteContent() {
 
 
 
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 font-sans">
+        <div className="flex items-center gap-2.5 text-xs font-bold text-indigo-600 bg-white px-5 py-3.5 rounded-2xl shadow-sm border border-gray-200">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          <span>Verifying Seller Store Session...</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col font-sans bg-[#F8F9FA] text-gray-900">
       
       {/* Top Header */}
       <header className="h-16 bg-white border-b border-gray-100 flex items-center justify-between px-4 sm:px-6 lg:px-10 flex-shrink-0 z-10 shadow-xs w-full">
         <div className="flex items-center gap-4 sm:gap-12 min-w-0">
-          <Link href={`/dashboard?seller=${activeSellerSlug}`} className="flex items-center gap-2.5 min-w-0">
+          <Link href={session?.role === "admin" && activeSellerSlug ? `/dashboard?seller=${activeSellerSlug}` : "/dashboard"} className="flex items-center gap-2.5 min-w-0">
             <h2 className="text-base sm:text-[19px] font-bold text-gray-900 hover:text-indigo-600 transition-colors truncate">
               Marketplace Dashboard
             </h2>
@@ -923,18 +953,18 @@ function ConnectWebsiteContent() {
           </Link>
           
           <nav className="hidden lg:flex items-center gap-8 text-[13px] font-semibold text-gray-500 mt-0.5">
-            <Link href={`/dashboard?seller=${activeSellerSlug}`} className="hover:text-gray-900 transition-colors">Overview</Link>
-            <Link href={`/dashboard/catalog?seller=${activeSellerSlug}`} className="hover:text-gray-900 transition-colors">Catalog</Link>
-            <Link href={`/dashboard/portfolio?seller=${activeSellerSlug}`} className="hover:text-gray-900 transition-colors">Portfolio</Link>
+            <Link href={session?.role === "admin" && activeSellerSlug ? `/dashboard?seller=${activeSellerSlug}` : "/dashboard"} className="hover:text-gray-900 transition-colors">Overview</Link>
+            <Link href={session?.role === "admin" && activeSellerSlug ? `/dashboard/catalog?seller=${activeSellerSlug}` : "/dashboard/catalog"} className="hover:text-gray-900 transition-colors">Catalog</Link>
+            <Link href={session?.role === "admin" && activeSellerSlug ? `/dashboard/portfolio?seller=${activeSellerSlug}` : "/dashboard/portfolio"} className="hover:text-gray-900 transition-colors">Portfolio</Link>
             <div className="relative">
-              <Link href={`/connect?seller=${activeSellerSlug}`} className="text-[#3B28CC] font-bold transition-colors">Import & Scrape</Link>
+              <Link href={session?.role === "admin" && activeSellerSlug ? `/connect?seller=${activeSellerSlug}` : "/connect"} className="text-[#3B28CC] font-bold transition-colors">Import & Scrape</Link>
               <div className="absolute -bottom-[21px] left-0 right-0 h-[3px] bg-[#3B28CC] rounded-t-full"></div>
             </div>
           </nav>
         </div>
 
         <div className="flex items-center gap-2 sm:gap-4 shrink-0">
-          <Link href={`/dashboard/catalog/add?seller=${activeSellerSlug}`}>
+          <Link href={session?.role === "admin" && activeSellerSlug ? `/dashboard/catalog/add?seller=${activeSellerSlug}` : "/dashboard/catalog/add"}>
             <Button className="bg-[#3B28CC] hover:bg-[#2c1d99] text-white rounded-xl px-3 sm:px-4 h-9 font-bold text-xs shadow-sm transition-all flex items-center gap-1.5">
               <Plus className="w-3.5 h-3.5" />
               <span className="hidden xs:inline sm:inline">Create Listing</span>
@@ -2901,11 +2931,12 @@ function ConnectWebsiteContent() {
                         <option value={activeSellerSlug}>
                           🏢 Current Store: {activeSellerName}
                         </option>
-                        {cleanSellerSlug(pdfResult.company.name) !== cleanSellerSlug(activeSellerSlug) && (
-                          <option value={cleanSellerSlug(pdfResult.company.name)}>
-                            ✨ New Merchant Store: {pdfResult.company.name}
-                          </option>
-                        )}
+                        {session?.role === "admin" &&
+                          cleanSellerSlug(pdfResult.company.name) !== cleanSellerSlug(activeSellerSlug) && (
+                            <option value={cleanSellerSlug(pdfResult.company.name)}>
+                              ✨ New Merchant Store: {pdfResult.company.name}
+                            </option>
+                          )}
                       </select>
                     </div>
                   </div>
