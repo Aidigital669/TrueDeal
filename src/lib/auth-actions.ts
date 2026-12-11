@@ -338,16 +338,34 @@ export async function loginUserAction(formData: {
     // 1. Always look up exact email first so registered users never collide with demo aliases.
     let user = await db.orm.public.User.where({ email: inputId }).first();
 
-    // 2. Fall back to username -> @gmail.com / admin / canonical demo aliases only if exact match absent.
+    // 2. If user entered a Seller store slug or username (not an email), resolve by Seller.slug first, then aliases.
     if (!user && !inputId.includes("@")) {
-      const fallbackEmails: string[] = [`${inputId}@gmail.com`];
-      if (isAdminAlias) fallbackEmails.unshift("admin@truedeal.in");
-      if (isSaishAlias) fallbackEmails.unshift("saishtechnofarms@gmail.com");
-      if (isAnvAlias) fallbackEmails.unshift("contact@anvreealty.com", "nikhil@gmail.com");
+      const slugAttempt = generateSlug(inputId);
+      const sellerBySlug = slugAttempt
+        ? await db.orm.public.Seller.where((s) =>
+            or(s.slug.eq(inputId), s.slug.eq(slugAttempt))
+          ).first()
+        : null;
 
-      for (const candidate of Array.from(new Set(fallbackEmails))) {
-        user = await db.orm.public.User.where({ email: candidate }).first();
-        if (user) break;
+      if (sellerBySlug?.userId) {
+        user = await db.orm.public.User.where({ id: sellerBySlug.userId }).first();
+      }
+      if (!user && sellerBySlug?.email) {
+        user = await db.orm.public.User.where({
+          email: sellerBySlug.email.toLowerCase().trim(),
+        }).first();
+      }
+
+      if (!user) {
+        const fallbackEmails: string[] = [`${inputId}@gmail.com`];
+        if (isAdminAlias) fallbackEmails.unshift("admin@truedeal.in");
+        if (isSaishAlias) fallbackEmails.unshift("saishtechnofarms@gmail.com");
+        if (isAnvAlias) fallbackEmails.unshift("contact@anvreealty.com", "nikhil@gmail.com");
+
+        for (const candidate of Array.from(new Set(fallbackEmails))) {
+          user = await db.orm.public.User.where({ email: candidate }).first();
+          if (user) break;
+        }
       }
     }
 
@@ -498,12 +516,12 @@ export async function loginUserAction(formData: {
     } else {
       return {
         success: false,
-        error: "This account uses OTP sign-in and has no password set yet. Please use Customer OTP Login.",
+        error: "Password login is not configured for this account yet. Please contact support or sign up.",
       };
     }
 
     // Resolve actual seller / portfolio ownership by userId first, then exact userEmail.
-    const seller =
+    let seller =
       (await db.orm.public.Seller.where({ userId: user.id }).first()) ||
       (await db.orm.public.Seller.where({ email: userEmail }).first());
 
@@ -539,28 +557,67 @@ export async function loginUserAction(formData: {
       };
     }
 
-    const portfolio =
+    let portfolio =
       (await db.orm.public.Portfolio.where({ userId: user.id }).first()) ||
       (seller?.slug ? await db.orm.public.Portfolio.where({ slug: seller.slug }).first() : null) ||
       (await db.orm.public.Portfolio.where({ email: userEmail }).first());
 
-    const slug =
-      seller?.slug ||
-      portfolio?.slug ||
-      (isPrimaryAnvAccount
+    // Ensure every seller account has a dedicated Seller + Portfolio row linked to user.id
+    if (!seller) {
+      const fallbackBaseSlug = isPrimaryAnvAccount
         ? "anvreeality"
         : isPrimaryAyurmorAccount
         ? "ayurmor-more"
-        : generateSlug(user.name || userEmail.split("@")[0] || "seller-store"));
+        : generateSlug(portfolio?.companyName || user.name || userEmail.split("@")[0] || "seller-store") ||
+          "seller-store";
+      let candidateSlug = portfolio?.slug || fallbackBaseSlug;
+      let counter = 1;
+      while (await db.orm.public.Seller.where({ slug: candidateSlug }).first()) {
+        candidateSlug = `${fallbackBaseSlug}-${counter++}`;
+      }
+      const resolvedStoreName =
+        portfolio?.companyName ||
+        (isPrimaryAnvAccount
+          ? "ANV REEALTY"
+          : isPrimaryAyurmorAccount
+          ? "Ayurmor"
+          : user.name || candidateSlug);
+      seller = await db.orm.public.Seller.create({
+        userId: user.id,
+        storeName: resolvedStoreName,
+        slug: candidateSlug,
+        collectionName: getSellerProductCollectionName(candidateSlug),
+        phone: user.phone || "",
+        email: userEmail,
+        isActive: true,
+      });
+    } else if (!seller.userId) {
+      await db.orm.public.Seller.where({ id: seller.id }).update({
+        userId: user.id,
+        updatedAt: new Date(),
+      });
+    }
 
-    const storeName =
-      portfolio?.companyName ||
-      seller?.storeName ||
-      (isPrimaryAnvAccount
-        ? "ANV REEALTY"
-        : isPrimaryAyurmorAccount
-        ? "Ayurmor"
-        : user.name || "Seller Store");
+    if (!portfolio) {
+      portfolio = await db.orm.public.Portfolio.create({
+        userId: user.id,
+        slug: seller.slug,
+        isPublished: true,
+        companyName: seller.storeName,
+        email: userEmail,
+        phone: user.phone || seller.phone || "",
+        city: seller.city || "India",
+        workingHours: [],
+      });
+    } else if (!portfolio.userId) {
+      await db.orm.public.Portfolio.where({ id: portfolio.id }).update({
+        userId: user.id,
+        updatedAt: new Date(),
+      });
+    }
+
+    const slug = seller.slug;
+    const storeName = portfolio?.companyName || seller.storeName || user.name || "Seller Store";
 
     const sessionPayload: UserSession = {
       userId: user.id,
@@ -614,29 +671,38 @@ export async function getCurrentUserSession(): Promise<UserSession | null> {
 }
 
 /**
- * Switch or set the active seller session (e.g. after scraping or selecting a merchant)
+ * Switch or set the active seller session (restricted to Admin or verified store owner)
  */
 export async function setActiveSellerSessionAction(sellerSlug: string) {
   try {
+    const current = await getCurrentUserSession();
+    if (!current?.userId) {
+      return { success: false, error: "Unauthorized. Please sign in first." };
+    }
+
     const cleanSlug = cleanSellerSlug(sellerSlug);
-    const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
-    const isExactAnv = exactAnvSlugs.has(cleanSlug) || exactAnvSlugs.has(sellerSlug.toLowerCase().trim());
-    const slugCandidates = Array.from(
-      new Set([
-        sellerSlug,
-        cleanSlug,
-        ...(isExactAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
-      ])
-    );
+    const urlSlug = generateSlug(sellerSlug) || cleanSlug;
+    const slugCandidates = Array.from(new Set([sellerSlug, cleanSlug, urlSlug].filter(Boolean)));
 
     const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
+    const userDoc = await db.orm.public.User.where({ id: current.userId }).first();
+    const isAdminUser =
+      current.role === "admin" || userDoc?.role === "admin" || userDoc?.isAdmin === true;
+    const isOwner =
+      seller &&
+      ((seller.userId && seller.userId === current.userId) ||
+        (seller.email && seller.email.toLowerCase().trim() === current.email.toLowerCase().trim()));
 
-    const targetSlug = seller?.slug || (isExactAnv ? "anvreeality" : cleanSlug);
-    const storeName = seller?.storeName || (isExactAnv ? "ANV REEALTY" : targetSlug);
-    const email = seller?.email || (isExactAnv ? "contact@anvreealty.com" : `contact@${cleanSlug}.com`);
+    if (!isAdminUser && !isOwner) {
+      return { success: false, error: "Forbidden: You do not have permission to switch to this store." };
+    }
+
+    const targetSlug = seller?.slug || urlSlug;
+    const storeName = seller?.storeName || targetSlug;
+    const email = seller?.email || current.email;
 
     const sessionPayload: UserSession = {
-      userId: seller?.userId || `seller-${targetSlug}`,
+      userId: seller?.userId || current.userId,
       email,
       name: storeName,
       role: "seller",
@@ -886,6 +952,20 @@ export async function getCurrentUserAction(): Promise<{ success: boolean; user: 
       const userDoc = await db.orm.public.User.where({ id: parsed.userId }).first();
       if (userDoc) {
         const resolvedRole = (userDoc.role as UserSession["role"]) || parsed.role;
+        let hydratedSlug = parsed.slug;
+        let hydratedStoreName = parsed.storeName;
+
+        if (resolvedRole === "seller") {
+          const userEmail = (userDoc.email || parsed.email || "").toLowerCase().trim();
+          const sellerDoc =
+            (await db.orm.public.Seller.where({ userId: userDoc.id }).first()) ||
+            (userEmail ? await db.orm.public.Seller.where({ email: userEmail }).first() : null);
+          if (sellerDoc) {
+            hydratedSlug = sellerDoc.slug;
+            hydratedStoreName = sellerDoc.storeName;
+          }
+        }
+
         return {
           success: true,
           user: {
@@ -896,7 +976,7 @@ export async function getCurrentUserAction(): Promise<{ success: boolean; user: 
             phone: userDoc.phone || parsed.phone,
             city: parsed.city,
             ...(resolvedRole === "seller"
-              ? { storeName: parsed.storeName, slug: parsed.slug }
+              ? { storeName: hydratedStoreName, slug: hydratedSlug }
               : {}),
           },
         };

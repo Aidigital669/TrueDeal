@@ -2,7 +2,7 @@
 
 import { db } from "@/prisma/db";
 import { and, or } from "@prisma/orm-postgres/orm-client";
-import { cleanSellerSlug, getSellerProductCollectionName } from "./slug-utils";
+import { cleanSellerSlug, generateUrlSlug, getSellerProductCollectionName } from "./slug-utils";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserSession, UserSession } from "./auth-actions";
@@ -102,23 +102,20 @@ export async function loginAsAdminAction() {
  */
 export async function impersonateSellerAction(sellerSlug: string) {
   try {
+    const authCheck = await verifyAdminSession();
+    if (!authCheck.isAdmin) {
+      return { success: false, error: "Unauthorized: Super Admin privileges required." };
+    }
+
     const cleanSlug = cleanSellerSlug(sellerSlug);
-    const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
-    const isAnv =
-      exactAnvSlugs.has(cleanSlug) || exactAnvSlugs.has(sellerSlug.toLowerCase().trim());
-    const slugCandidates = Array.from(
-      new Set([
-        cleanSlug,
-        sellerSlug,
-        ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : []),
-      ])
-    );
+    const urlSlug = generateUrlSlug(sellerSlug) || cleanSlug;
+    const slugCandidates = Array.from(new Set([sellerSlug, cleanSlug, urlSlug].filter(Boolean)));
 
     const seller = await db.orm.public.Seller.where((s) => s.slug.in(slugCandidates)).first();
 
-    const targetSlug = seller?.slug || (isAnv ? "anvreeality" : cleanSlug);
-    const storeName = seller?.storeName || (isAnv ? "ANV REEALTY" : "Verified Merchant");
-    const email = seller?.email || (isAnv ? "contact@anvreealty.com" : `contact@${cleanSlug}.com`);
+    const targetSlug = seller?.slug || urlSlug;
+    const storeName = seller?.storeName || targetSlug;
+    const email = seller?.email || `contact@${cleanSlug}.com`;
 
     const sessionPayload: UserSession = {
       userId: seller?.userId || `seller-${targetSlug}`,

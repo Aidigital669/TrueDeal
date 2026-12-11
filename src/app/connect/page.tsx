@@ -58,7 +58,7 @@ function ConnectWebsiteContent() {
     if (querySeller && querySeller !== "seller-store") {
       setActiveSellerSlug(querySeller);
       setPdfTargetSellerSlug((prev) => prev || querySeller);
-      if (querySeller.includes("anv")) setActiveSellerName("ANV REEALTY");
+      if (querySeller === "anvreeality") setActiveSellerName("ANV REEALTY");
       else setActiveSellerName(querySeller.replace(/[-_]/g, " ").replace(/\b\w/g, c => c.toUpperCase()));
     }
   }, [searchParams]);

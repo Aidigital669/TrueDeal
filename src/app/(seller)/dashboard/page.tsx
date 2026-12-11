@@ -41,9 +41,9 @@ export default async function DashboardPage({
       targetSlug = "anvreeality";
     }
 
-    const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
+    const { cleanSellerSlug, generateUrlSlug } = await import("@/lib/slug-utils");
     const isAnv =
-      exactAnvSlugs.has(targetSlug) ||
+      targetSlug === "anvreeality" ||
       (!querySeller && session?.email === "contact@anvreealty.com");
     const isAyurmor =
       targetSlug === "ayurmor" ||
@@ -53,7 +53,7 @@ export default async function DashboardPage({
     sellerSlug = isAnv ? "anvreeality" : isAyurmor ? "ayurmor-more" : targetSlug;
 
     const slugCandidates = Array.from(
-      new Set([sellerSlug, ...(isAnv ? ["anv-reealty", "anvreeality", "anv-reality"] : [])])
+      new Set([sellerSlug, generateUrlSlug(sellerSlug), cleanSellerSlug(sellerSlug)].filter(Boolean))
     );
 
     if (session?.userId && !querySeller) {
@@ -84,8 +84,7 @@ export default async function DashboardPage({
       companyName = session.storeName;
     }
 
-    // 2. Real Counts from Prisma Postgres scoped to this seller (matching raw + clean slug variants)
-    const { cleanSellerSlug } = await import("@/lib/slug-utils");
+    // 2. Real Counts from Prisma Postgres scoped strictly to this seller
     const productSlugCandidates = Array.from(
       new Set([sellerSlug, cleanSellerSlug(sellerSlug), ...slugCandidates])
     );

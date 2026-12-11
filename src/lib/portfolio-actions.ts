@@ -2,7 +2,7 @@
 
 import { db } from "@/prisma/db";
 import { and, or } from "@prisma/orm-postgres/orm-client";
-import { cleanSellerSlug, getSellerProductCollectionName } from "./slug-utils";
+import { cleanSellerSlug, generateUrlSlug, getSellerProductCollectionName } from "./slug-utils";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserSession } from "./auth-actions";
 import { cookies } from "next/headers";
@@ -209,12 +209,12 @@ export async function getSellerPortfolio(): Promise<{ success: boolean; portfoli
     ).first();
 
     if (!portfolioDoc) {
-      const isAnv = slug.includes("anv");
       const sellerSlugs = Array.from(
-        new Set([slug, ...(isAnv ? ["anv-reealty", "anvreeality"] : [])])
+        new Set([slug, cleanSellerSlug(slug), generateUrlSlug(slug)].filter(Boolean))
       );
       const sellerDoc = await db.orm.public.Seller.where((s) => s.slug.in(sellerSlugs)).first();
-      const storeName = sellerDoc?.storeName || session?.storeName || session?.name || "ANV REEALTY";
+      const storeName =
+        sellerDoc?.storeName || session?.storeName || session?.name || "Verified Storefront";
 
       portfolioDoc = await db.orm.public.Portfolio.create({
         slug,
@@ -361,15 +361,21 @@ export async function getPublicPortfolio(slug: string): Promise<{
       return { success: false, portfolio: null, products: [] };
     }
 
-    // 1. Fetch portfolio from Prisma Postgres
-    let portfolioDoc: any = await db.orm.public.Portfolio.where((p) =>
-      p.slug.ilike(`%${cleanSlug}%`)
-    ).first();
+    // 1. Fetch portfolio from Prisma Postgres (exact slug variants first, ilike fallback last)
+    const cleanUrlSlug = generateUrlSlug(cleanSlug);
+    const cleanDbSlug = cleanSellerSlug(cleanSlug);
+    const exactCandidates = Array.from(
+      new Set([cleanSlug, cleanUrlSlug, cleanDbSlug].filter(Boolean))
+    );
+
+    let portfolioDoc: any =
+      (await db.orm.public.Portfolio.where((p) => p.slug.in(exactCandidates)).first()) ||
+      (await db.orm.public.Portfolio.where((p) => p.slug.ilike(`%${cleanSlug}%`)).first());
 
     if (!portfolioDoc) {
-      const sellerDoc = await db.orm.public.Seller.where((s) =>
-        s.slug.ilike(`%${cleanSlug}%`)
-      ).first();
+      const sellerDoc =
+        (await db.orm.public.Seller.where((s) => s.slug.in(exactCandidates)).first()) ||
+        (await db.orm.public.Seller.where((s) => s.slug.ilike(`%${cleanSlug}%`)).first());
       if (sellerDoc) {
         portfolioDoc = {
           ...DEFAULT_PORTFOLIO,

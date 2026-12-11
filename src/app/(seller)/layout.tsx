@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { 
   LayoutDashboard, Store, Box, LineChart, Settings, FolderPlus, 
   Zap, LifeBuoy, LogOut, PanelLeftClose, PanelLeftOpen, X, Loader2
@@ -11,13 +11,16 @@ import { Button } from "@/components/ui/button";
 import SellerHeader from "@/components/layout/SellerHeader";
 import { getCurrentUserAction } from "@/lib/auth-actions";
 
-export default function SellerLayout({
+function SellerLayoutContent({
   children,
 }: {
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const activeQuerySeller = searchParams.get("seller") || searchParams.get("sellerSlug");
+  const sellerSuffix = activeQuerySeller ? `?seller=${encodeURIComponent(activeQuerySeller)}` : "";
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
@@ -65,12 +68,12 @@ export default function SellerLayout({
   }
 
   const navItems: { name: string; href: string; icon: any; badge?: boolean }[] = [
-    { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-    { name: "Portfolio", href: "/dashboard/portfolio", icon: FolderPlus },
-    { name: "My Business", href: "/dashboard/business", icon: Store },
-    { name: "Catalog", href: "/dashboard/catalog", icon: Box, badge: true },
-    { name: "Insights", href: "/dashboard/insights", icon: LineChart },
-    { name: "Settings", href: "/dashboard/settings", icon: Settings },
+    { name: "Dashboard", href: `/dashboard${sellerSuffix}`, icon: LayoutDashboard },
+    { name: "Portfolio", href: `/dashboard/portfolio${sellerSuffix}`, icon: FolderPlus },
+    { name: "My Business", href: `/dashboard/business${sellerSuffix}`, icon: Store },
+    { name: "Catalog", href: `/dashboard/catalog${sellerSuffix}`, icon: Box, badge: true },
+    { name: "Insights", href: `/dashboard/insights${sellerSuffix}`, icon: LineChart },
+    { name: "Settings", href: `/dashboard/settings${sellerSuffix}`, icon: Settings },
   ];
 
   const renderNavContent = (collapsed: boolean, isMobile: boolean = false) => (
@@ -113,7 +116,8 @@ export default function SellerLayout({
       {/* Sidebar Navigation */}
       <div className="flex-1 overflow-y-auto py-5 px-3 flex flex-col gap-1.5">
         {navItems.map((item) => {
-          const isActive = pathname === item.href;
+          const itemBasePath = item.href.split("?")[0];
+          const isActive = pathname === itemBasePath;
           const Icon = item.icon;
           return (
             <Link
@@ -230,5 +234,26 @@ export default function SellerLayout({
       </div>
 
     </div>
+  );
+}
+
+export default function SellerLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center font-sans">
+          <div className="flex items-center gap-2.5 text-xs font-bold text-indigo-600 bg-white px-5 py-3.5 rounded-2xl shadow-sm border border-gray-200">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Loading Seller Portal...</span>
+          </div>
+        </div>
+      }
+    >
+      <SellerLayoutContent>{children}</SellerLayoutContent>
+    </Suspense>
   );
 }

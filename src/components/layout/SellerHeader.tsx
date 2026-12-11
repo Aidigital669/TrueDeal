@@ -35,9 +35,8 @@ export default function SellerHeader({
     });
   }, []);
 
-  const exactAnvSlugs = new Set(["anv-reealty", "anvreeality", "anv-reality", "anvreealty"]);
   const isAnv =
-    Boolean(session?.slug && exactAnvSlugs.has(session.slug)) ||
+    session?.slug === "anvreeality" ||
     session?.email === "contact@anvreealty.com";
   const storeDisplayName = session?.storeName || session?.name || "Seller Portal";
   const initials = storeDisplayName

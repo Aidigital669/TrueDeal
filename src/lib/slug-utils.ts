@@ -5,14 +5,7 @@
 export function cleanSellerSlug(slug: string): string {
   if (!slug) return "anvreeality";
   const s = slug.toLowerCase().trim();
-  if (
-    s === "anv" ||
-    s === "anv-reealty" ||
-    s === "anvreeality" ||
-    s === "anv_reealty" ||
-    s === "anv-reality" ||
-    s === "anvrealty"
-  ) {
+  if (s === "anvreeality") {
     return "anvreeality";
   }
   if (s === "seller-store" || s === "seller_store" || s === "default") {

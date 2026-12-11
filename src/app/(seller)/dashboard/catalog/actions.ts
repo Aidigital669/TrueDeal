@@ -331,8 +331,8 @@ export async function getProductById(id: string) {
 export async function saveProduct(data: any, id?: string) {
   try {
     const session = await getCurrentUserSession();
-    const isAnv = session?.slug === "anv-reealty" || session?.email === "contact@anvreealty.com";
-    const sellerSlug = session?.slug || (isAnv ? "anvreeality" : "anvreeality");
+    const isAnv = session?.slug === "anvreeality" || session?.email === "contact@anvreealty.com";
+    const sellerSlug = session?.slug || "anvreeality";
     const sellerKey = sellerSlug;
     const sellerBrand = data.brand || session?.storeName || (isAnv ? "ANV REEALTY" : "Verified Merchant");
 
@@ -503,7 +503,7 @@ function resolveDynamicBrand(
   const s = (sellerSlug || "").toLowerCase();
   if (s.includes("pureplush") || s.includes("pureplus")) return "Pureplush";
   if (s.includes("ayurmor")) return "Ayurmor (Saish Technofarms)";
-  if (s.includes("anv")) return "ANV REEALTY";
+  if (s === "anvreeality") return "ANV REEALTY";
   return "TrueDeal Verified";
 }
 
