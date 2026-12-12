@@ -25,6 +25,7 @@ function SellerLayoutContent({
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [isAuthorized, setIsAuthorized] = useState(false);
 
   useEffect(() => {
     setIsMobileDrawerOpen(false);
@@ -38,10 +39,12 @@ function SellerLayoutContent({
         if (!active) return;
         const role = res.user?.role;
         if (!res.success || !res.user || (role !== "seller" && role !== "admin")) {
-          const target = pathname?.startsWith("/dashboard") ? pathname : "/dashboard";
-          router.replace(`/login?type=seller&redirect=${encodeURIComponent(target)}`);
+          const base = pathname?.startsWith("/dashboard") ? pathname : "/dashboard";
+          const fullTarget = sellerSuffix ? `${base}${sellerSuffix}` : base;
+          router.replace(`/login?type=seller&redirect=${encodeURIComponent(fullTarget)}`);
           return;
         }
+        setIsAuthorized(true);
       } catch {
         if (active) {
           router.replace("/login?type=seller&redirect=/dashboard");
@@ -55,9 +58,9 @@ function SellerLayoutContent({
     return () => {
       active = false;
     };
-  }, [router]);
+  }, [router, pathname, sellerSuffix]);
 
-  if (isCheckingAuth) {
+  if (isCheckingAuth || !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center font-sans">
         <div className="flex items-center gap-2.5 text-xs font-bold text-indigo-600 bg-white px-5 py-3.5 rounded-2xl shadow-sm border border-gray-200">

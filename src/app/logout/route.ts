@@ -20,8 +20,11 @@ function getSafeRedirect(raw: string | null): string {
 }
 
 export async function GET(request: NextRequest) {
+  const originOrReferer =
+    request.headers.get("origin") || request.headers.get("referer") || "";
   const isHttps =
     request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "https" ||
+    originOrReferer.startsWith("https://") ||
     request.nextUrl.protocol === "https:";
 
   const cookieStore = await cookies();

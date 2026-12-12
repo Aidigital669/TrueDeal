@@ -49,10 +49,8 @@ export async function POST(req: Request) {
     const clientUserAgent = req.headers.get("user-agent") || "";
 
     try {
-      // Internal call to /api/search-listings with absolute or relative URL
-      const host = req.headers.get("host") || "localhost:3001";
-      const protocol = process.env.NODE_ENV === "production" ? "https" : "http";
-      const searchRes = await fetch(`${protocol}://${host}/api/search-listings`, {
+      const searchUrl = new URL("/api/search-listings", req.url).toString();
+      const searchRes = await fetch(searchUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ 

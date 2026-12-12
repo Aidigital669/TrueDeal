@@ -47,8 +47,8 @@ export default function CustomerAccountPage() {
           setEmail(res.user.email || "");
           setCity(res.user.city || "");
         } else {
-          // If not logged in, redirect to login page
-          router.push("/login");
+          router.replace("/login?redirect=/account");
+          return;
         }
 
         // Load local counts
@@ -117,7 +117,7 @@ export default function CustomerAccountPage() {
     }
   };
 
-  if (loading) {
+  if (loading || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 font-sans">
         <div className="flex items-center gap-2.5 text-xs font-bold text-indigo-600 bg-white p-4 rounded-2xl shadow-sm border border-gray-200">

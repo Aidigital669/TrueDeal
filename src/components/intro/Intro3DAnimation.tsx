@@ -31,7 +31,7 @@ export function Intro3DAnimation({ onComplete }: Intro3DAnimationProps) {
   // Progress sequence
   useEffect(() => {
     const startTime = Date.now();
-    const duration = 2800; 
+    const duration = 2800;
 
     const timer = setInterval(() => {
       const elapsed = Date.now() - startTime;
@@ -350,10 +350,10 @@ export function Intro3DAnimation({ onComplete }: Intro3DAnimationProps) {
 
           {/* Central 3D Hologram & Title Stack */}
           <div className="relative z-10 flex flex-col items-center justify-center text-center px-4 my-auto">
-            
+
             {/* 3D Holographic Gyroscope Core Container */}
             <div className="relative w-44 h-44 sm:w-56 sm:h-56 flex items-center justify-center mb-8 perspective-[1000px]">
-              
+
               {/* Fine Sleek Laser Beam Through Core */}
               <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-48 sm:w-64 h-[1px] bg-gradient-to-r from-transparent via-cyan-400 via-white to-transparent shadow-[0_0_8px_#38bdf8] pointer-events-none z-20 opacity-80" />
 
@@ -410,7 +410,7 @@ export function Intro3DAnimation({ onComplete }: Intro3DAnimationProps) {
               <h1 className="text-3xl sm:text-5xl md:text-6xl font-black tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-white via-indigo-100 to-purple-200 drop-shadow-sm">
                 TrueDeal AI
               </h1>
-              
+
               <p className="text-xs sm:text-sm md:text-base font-medium text-indigo-200/80 max-w-md mx-auto">
                 Next-Generation Direct Marketplace Intelligence
               </p>
@@ -419,7 +419,7 @@ export function Intro3DAnimation({ onComplete }: Intro3DAnimationProps) {
 
           {/* Bottom High-Tech Telemetry Loader */}
           <div className="relative z-10 w-full max-w-md px-6 pb-10 flex flex-col items-center space-y-3">
-            
+
             {/* Status Text & Percentage */}
             <div className="w-full flex items-center justify-between text-xs font-mono">
               <span className="text-indigo-300 font-medium flex items-center gap-1.5">

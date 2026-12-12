@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { 
+import {
   Heart, User, Menu, X, Plus, LogOut, ChevronDown, ShieldCheck, Sparkles
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -74,7 +74,7 @@ export function Header({
           localStorage.removeItem("truedeal_session");
           localStorage.removeItem("truedeal_seller_slug");
           sessionStorage.clear();
-        } catch {}
+        } catch { }
       }
       await logoutUserAction();
       setCurrentUser(null);
@@ -91,7 +91,7 @@ export function Header({
   return (
     <header className="w-full bg-white/90 backdrop-blur-md sticky top-0 z-40 border-b border-gray-100 font-sans shadow-xs">
       <div className="max-w-7xl mx-auto px-4 md:px-8 h-16 flex items-center justify-between gap-4">
-        
+
         {/* Left Section: Logo */}
         <div className="flex items-center gap-6 lg:gap-10">
           {/* TrueDeal Logo */}
@@ -116,9 +116,9 @@ export function Header({
           </Link>
 
           {/* Wishlist Icon with count badge */}
-          <Button 
-            variant="ghost" 
-            size="icon" 
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={() => onOpenWishlist ? onOpenWishlist() : null}
             className="relative text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-full h-9 w-9 transition-colors cursor-pointer"
             title="View Saved Wishlist"
@@ -130,9 +130,9 @@ export function Header({
               </span>
             )}
           </Button>
-          
+
           <div className="hidden md:block w-px h-4 bg-gray-200 mx-1"></div>
-          
+
           {/* User Account / Profile Button (Amazon Style Greeting & Dropdown) */}
           {currentUser ? (
             <div className="relative" ref={userMenuRef}>
@@ -228,9 +228,9 @@ export function Header({
             </div>
           ) : (
             <Link href="/login">
-              <Button 
-                variant="ghost" 
-                size="icon" 
+              <Button
+                variant="ghost"
+                size="icon"
                 className="text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-full h-9 w-9 transition-colors cursor-pointer"
                 title="Sign In with Mobile / Email"
               >
@@ -238,7 +238,7 @@ export function Header({
               </Button>
             </Link>
           )}
-          
+
           {/* Sleek '+ Sell Item' CTA Button */}
           <Link href="/signup?type=seller">
             <Button className="hidden sm:flex items-center gap-1.5 bg-black hover:bg-gray-800 text-white rounded-full px-4 sm:px-5 h-9 shadow-sm transition-all font-sans font-extrabold text-xs cursor-pointer active:scale-95">
@@ -248,9 +248,9 @@ export function Header({
           </Link>
 
           {/* Mobile Menu Toggle */}
-          <Button 
-            variant="ghost" 
-            size="icon" 
+          <Button
+            variant="ghost"
+            size="icon"
             className="md:hidden text-gray-900 hover:bg-gray-100 rounded-full"
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
           >
@@ -263,7 +263,7 @@ export function Header({
       {isMobileMenuOpen && (
         <div className="md:hidden border-t border-gray-100 overflow-hidden bg-white/95 backdrop-blur-md shadow-lg animate-in fade-in duration-150 font-sans">
           <div className="p-4 flex flex-col gap-2">
-            
+
             {/* Mobile User Profile Section */}
             {currentUser ? (
               <div className="p-3.5 bg-indigo-50/70 border border-indigo-100 rounded-2xl flex items-center justify-between mb-1">
@@ -293,8 +293,8 @@ export function Header({
 
             <div className="py-1 space-y-1">
               {currentUser?.role === "admin" && (
-                <Link 
-                  href="/admin" 
+                <Link
+                  href="/admin"
                   onClick={() => setIsMobileMenuOpen(false)}
                   className="w-full flex items-center gap-2.5 bg-indigo-50 text-indigo-700 px-4 py-3 rounded-xl text-xs font-bold transition-colors"
                 >
@@ -304,8 +304,8 @@ export function Header({
               )}
 
               {(currentUser?.role === "seller" || currentUser?.role === "admin") && (
-                <Link 
-                  href="/dashboard" 
+                <Link
+                  href="/dashboard"
                   onClick={() => setIsMobileMenuOpen(false)}
                   className="w-full flex items-center gap-2.5 bg-amber-50/70 text-amber-900 px-4 py-3 rounded-xl text-xs font-bold transition-colors"
                 >
@@ -314,7 +314,7 @@ export function Header({
                 </Link>
               )}
 
-              <button 
+              <button
                 onClick={() => {
                   if (onOpenWishlist) onOpenWishlist();
                   setIsMobileMenuOpen(false);

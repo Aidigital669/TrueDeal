@@ -3,7 +3,7 @@
 import { useState, Suspense } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { useSearchParams, useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { 
   Eye, EyeOff, ShoppingBag, Store, Building2, MapPin, Phone, Globe, 
   Sparkles, CheckCircle2, ShieldCheck, ArrowRight, Loader2, Check
@@ -17,9 +17,16 @@ function getSafeRedirectPath(raw: string | null): string | null {
   return raw;
 }
 
+function isSellerOrAdminRoute(path: string): boolean {
+  return (
+    path.startsWith("/dashboard") ||
+    path.startsWith("/admin") ||
+    path.startsWith("/connect")
+  );
+}
+
 function SignupFormContent() {
   const searchParams = useSearchParams();
-  const router = useRouter();
   
   const initialType = searchParams.get("type") === "customer" ? "customer" : "seller";
   const requestedRedirect = getSafeRedirectPath(
@@ -81,12 +88,12 @@ function SignupFormContent() {
 
       if (res.success) {
         const defaultDestination = res.redirect || (accountType === "seller" ? "/dashboard" : "/");
-        const target =
-          requestedRedirect && (accountType === "seller" || !requestedRedirect.startsWith("/dashboard"))
-            ? requestedRedirect
-            : defaultDestination;
-        router.push(target);
-        router.refresh();
+        const canHonorRedirect =
+          requestedRedirect &&
+          !(accountType === "customer" && isSellerOrAdminRoute(requestedRedirect)) &&
+          !requestedRedirect.startsWith("/admin");
+        const target = canHonorRedirect ? requestedRedirect : defaultDestination;
+        window.location.assign(target);
       } else {
         setErrorMessage(res.error || "Failed to create account.");
       }

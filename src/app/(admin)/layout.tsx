@@ -38,17 +38,20 @@ export default function AdminLayout({
         if (res.isAdmin && res.user) {
           setUserSession(res.user);
         } else {
-          router.push("/login");
+          const target = pathname?.startsWith("/admin") ? pathname : "/admin";
+          router.replace(`/login?redirect=${encodeURIComponent(target)}`);
+          return;
         }
       } catch (err) {
         console.error("Admin auth check error:", err);
-        router.push("/login");
+        router.replace("/login?redirect=/admin");
+        return;
       } finally {
         setIsCheckingAuth(false);
       }
     }
     checkAuth();
-  }, [router]);
+  }, [router, pathname]);
 
   const navItems = [
     { name: "Executive Dashboard", href: "/admin", icon: LayoutDashboard },
@@ -70,7 +73,7 @@ export default function AdminLayout({
     }
   };
 
-  if (isCheckingAuth) {
+  if (isCheckingAuth || !userSession) {
     return (
       <div className="min-h-screen bg-[#090b10] flex flex-col items-center justify-center font-sans text-white">
         <div className="flex flex-col items-center gap-4">

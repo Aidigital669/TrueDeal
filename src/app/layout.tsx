@@ -22,6 +22,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "https://truedeal.in"),
   title: "TrueDeal Marketplace",
   description: "The premium marketplace for independent businesses, discerning buyers, and professional services.",
   icons: {

@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   Mail,
   Lock,
@@ -15,11 +15,19 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TrueDealLogo } from "@/components/ui/TrueDealLogo";
-import { loginUserAction } from "@/lib/auth-actions";
+import { getCurrentUserAction, loginUserAction, UserSession } from "@/lib/auth-actions";
 
 function getSafeRedirectPath(raw: string | null): string | null {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return null;
   return raw;
+}
+
+function isSellerOrAdminRoute(path: string): boolean {
+  return (
+    path.startsWith("/dashboard") ||
+    path.startsWith("/admin") ||
+    path.startsWith("/connect")
+  );
 }
 
 function LoginFormContent() {
@@ -30,6 +38,7 @@ function LoginFormContent() {
   );
 
   const [accountType, setAccountType] = useState<"customer" | "seller">(initialType);
+  const [existingUser, setExistingUser] = useState<UserSession | null>(null);
 
   // Password form state
   const [email, setEmail] = useState("");
@@ -38,7 +47,16 @@ function LoginFormContent() {
 
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const router = useRouter();
+
+  useEffect(() => {
+    getCurrentUserAction()
+      .then((res) => {
+        if (res.success && res.user) {
+          setExistingUser(res.user);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,12 +77,12 @@ function LoginFormContent() {
 
       if (res.success) {
         const defaultDestination = res.redirect || (accountType === "seller" ? "/dashboard" : "/");
-        const target =
-          requestedRedirect && (res.user?.role !== "customer" || !requestedRedirect.startsWith("/dashboard"))
-            ? requestedRedirect
-            : defaultDestination;
-        router.push(target);
-        router.refresh();
+        const canHonorRedirect =
+          requestedRedirect &&
+          !(res.user?.role === "customer" && isSellerOrAdminRoute(requestedRedirect)) &&
+          !(res.user?.role !== "admin" && requestedRedirect.startsWith("/admin"));
+        const target = canHonorRedirect ? requestedRedirect : defaultDestination;
+        window.location.assign(target);
       } else {
         setErrorMessage(res.error || "Invalid email or password. Please try again.");
       }
@@ -130,6 +148,40 @@ function LoginFormContent() {
               <span className="truncate">Seller Portal</span>
             </button>
           </div>
+
+          {/* Active Session Notice */}
+          {existingUser && (
+            <div className="mb-5 p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs flex flex-col gap-2">
+              <div className="font-bold text-indigo-950">
+                Currently signed in as {existingUser.storeName || existingUser.name} ({existingUser.role})
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href={
+                    existingUser.role === "admin"
+                      ? "/admin"
+                      : existingUser.role === "seller"
+                      ? "/dashboard"
+                      : "/account"
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-bold hover:bg-indigo-700 transition-colors"
+                >
+                  Continue to{" "}
+                  {existingUser.role === "admin"
+                    ? "Admin Suite"
+                    : existingUser.role === "seller"
+                    ? "Seller Dashboard"
+                    : "My Account"}
+                </Link>
+                <a
+                  href="/logout?redirect=/login"
+                  className="px-3 py-1.5 rounded-xl bg-white border border-indigo-200 text-indigo-700 font-bold hover:bg-indigo-100/60 transition-colors"
+                >
+                  Switch Account
+                </a>
+              </div>
+            </div>
+          )}
 
           {/* Error Notice */}
           {errorMessage && (

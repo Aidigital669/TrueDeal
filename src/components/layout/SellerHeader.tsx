@@ -297,7 +297,7 @@ export default function SellerHeader({
                 </Link>
 
                 <Link
-                  href={`/connect?seller=${portfolioSlug}`}
+                  href={portfolioSlug && session?.role === "admin" ? `/connect?seller=${portfolioSlug}` : "/connect"}
                   onClick={() => setCreateOpen(false)}
                   className="p-3 rounded-xl hover:bg-purple-50/70 transition-colors flex items-center gap-3 group"
                 >
@@ -355,7 +355,7 @@ export default function SellerHeader({
 
                 {/* Profile Menu Links */}
                 <Link
-                  href={`/portfolio/${portfolioSlug}?from=dashboard`}
+                  href={portfolioSlug ? `/portfolio/${portfolioSlug}?from=dashboard` : "/portfolio"}
                   target="_blank"
                   onClick={() => setProfileOpen(false)}
                   className="p-2.5 rounded-xl hover:bg-gray-100 text-xs font-semibold text-gray-700 flex items-center justify-between"

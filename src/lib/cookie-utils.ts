@@ -11,6 +11,11 @@ export async function isHttpsRequest(): Promise<boolean> {
     if (proto) {
       return proto.split(",")[0]?.trim().toLowerCase() === "https";
     }
+    const forwarded = h.get("forwarded") || "";
+    const protoMatch = forwarded.match(/proto=(https?)/i);
+    if (protoMatch) {
+      return protoMatch[1].toLowerCase() === "https";
+    }
     const origin = h.get("origin") || h.get("referer") || "";
     if (origin.startsWith("https://")) return true;
     if (origin.startsWith("http://")) return false;
