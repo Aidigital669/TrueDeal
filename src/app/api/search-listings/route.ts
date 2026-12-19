@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { db } from "@/prisma/db";
-import { and, or } from "@prisma/orm-postgres/orm-client";
 import { parseSearchIntentWithGemini, generateGeminiSearchResponse, generateGeminiConversationalAnswer } from "@/lib/gemini";
 import { recordSearchQuery } from "@/lib/telemetry";
 import { getCategoryFallbackImage } from "@/lib/image-extractor";
+import { cleanSellerSlug } from "@/lib/slug-utils";
 
 export interface SearchListingItem {
   id: string;
@@ -43,8 +43,24 @@ const STOPWORDS = new Set([
   "view", "views", "showing", "see", "look", "looking", "check", "display", "explore", "options",
   // Common greetings as stopwords so they don't corrupt product searches
   "hi", "hii", "hiii", "hello", "helloo", "hey", "heyy", "hlo", "hye", "namaste", "namaskar",
-  "pranam", "vanakkam", "morning", "afternoon", "evening", "greetings", "sup", "yo", "good"
+  "pranam", "vanakkam", "morning", "afternoon", "evening", "greetings", "sup", "yo", "good",
+  // Generic taxonomy filler words that shouldn't pollute keyword search
+  "material", "materials", "system", "systems", "component", "components", "accessory", "accessories",
+  "equipment", "management", "engineering", "service", "services", "finish", "finishes",
+  "building", "buildings", "solution", "solutions", "interior", "interiors", "exterior", "exteriors"
 ]);
+
+function expandTokenVariants(token: string): string[] {
+  const t = token.toLowerCase().trim();
+  if (!t) return [];
+  const variants = new Set<string>([t]);
+  if (t.length >= 4 && t.endsWith("ies")) {
+    variants.add(t.slice(0, -3) + "y");
+  } else if (t.length >= 4 && t.endsWith("s") && !t.endsWith("ss")) {
+    variants.add(t.slice(0, -1));
+  }
+  return Array.from(variants);
+}
 
 const GENERIC_SEARCH_WORDS = new Set([
   "product", "products", "item", "items", "catalog", "store", "shop", "everything",
@@ -315,14 +331,40 @@ export async function POST(req: Request) {
           });
         }
 
-        // Fetch active products and match keyword tokens across all text + jsonb fields (specs, aiKeywords)
-        const activeRows = await db.orm.public.Product.where({ isActive: true })
-          .orderBy((p) => p.updatedAt.desc())
-          .limit(500)
-          .all();
+        // Fetch active products and portfolios in parallel from Prisma Postgres
+        const [activeRows, allPortfolios] = await Promise.all([
+          db.orm.public.Product.where({ isActive: true })
+            .orderBy((p) => p.updatedAt.desc())
+            .limit(1000)
+            .all(),
+          db.orm.public.Portfolio.all(),
+        ]);
         dbConnected = true;
 
+        const portfolioBySlug = new Map<string, any>();
+        for (const pf of allPortfolios) {
+          if (pf.slug) {
+            portfolioBySlug.set(pf.slug.toLowerCase(), pf);
+            portfolioBySlug.set(cleanSellerSlug(pf.slug), pf);
+          }
+        }
+
+        const userTokens = searchTokens.length > 0 ? searchTokens : fallbackTokens;
+        const expandedUserTokens = Array.from(
+          new Set(userTokens.flatMap(expandTokenVariants))
+        ).filter((t) => t.length >= 2);
+        const expandedCombinedTokens = Array.from(
+          new Set(finalTokens.flatMap(expandTokenVariants))
+        ).filter((t) => t.length >= 2);
+
+        const resolveLinkedPortfolio = (p: any) =>
+          portfolioBySlug.get((p.portfolioSlug || "").toLowerCase()) ||
+          portfolioBySlug.get((p.sellerSlug || "").toLowerCase()) ||
+          portfolioBySlug.get(cleanSellerSlug(p.sellerSlug || "")) ||
+          null;
+
         candidateDocs = activeRows.filter((p) => {
+          const linkedPf = resolveLinkedPortfolio(p);
           const specsStr = Array.isArray(p.specs)
             ? p.specs.map((s: any) => `${s?.key || ""} ${s?.value || ""}`).join(" ")
             : "";
@@ -338,13 +380,17 @@ export async function POST(req: Request) {
             p.portfolioSlug,
             p.category,
             p.type,
+            linkedPf?.companyName,
+            linkedPf?.city,
+            linkedPf?.state,
+            linkedPf?.businessType,
             kwStr,
             specsStr,
           ]
             .filter(Boolean)
             .join(" ")
             .toLowerCase();
-          return finalTokens.some((token) => haystack.includes(token));
+          return expandedCombinedTokens.some((token) => haystack.includes(token));
         });
 
           // Category Intent Detection & Hard Isolation
@@ -376,27 +422,38 @@ export async function POST(req: Request) {
 
           const scoredDocs = candidateDocs.map(p => {
             let score = 0;
+            const linkedPf = resolveLinkedPortfolio(p);
             const pTitle = (p.title || p.name || "").toLowerCase();
-            const pBrand = (p.brand || "").toLowerCase();
+            const pBrand = `${p.brand || ""} ${linkedPf?.companyName || ""}`.toLowerCase();
             const pCategory = (p.category || "").toLowerCase();
-            const pText = `${pTitle} ${pCategory} ${pBrand} ${p.shortDesc} ${(p.aiKeywords || []).join(" ")}`.toLowerCase();
-            
-            // Require user search tokens to match when user provided explicit keywords (prevents broad synonym bleed e.g. "hardware" matching PC when searching "tiles")
-            const userTokens = searchTokens.length > 0 ? searchTokens : fallbackTokens;
-            if (userTokens.length > 0) {
-              const matchesUserToken = userTokens.some(token => 
-                pTitle.includes(token) || pBrand.includes(token) || pCategory.includes(token) || pText.includes(token)
-              );
+            const pLocation = `${linkedPf?.city || ""} ${linkedPf?.state || ""}`.toLowerCase();
+            const specsStr = Array.isArray(p.specs)
+              ? p.specs.map((s: any) => `${s?.key || ""} ${s?.value || ""}`).join(" ")
+              : "";
+            const pText = `${pTitle} ${pCategory} ${pBrand} ${pLocation} ${p.shortDesc || ""} ${p.description || ""} ${(p.aiKeywords || []).join(" ")} ${specsStr}`.toLowerCase();
+
+            // Require at least one user-supplied token variant to match when user provided explicit keywords
+            if (expandedUserTokens.length > 0) {
+              const matchesUserToken = expandedUserTokens.some(token => pText.includes(token));
               if (!matchesUserToken) {
-                return { doc: p, score: 0 };
+                return { doc: p, score: 0, linkedPortfolioSlug: linkedPf?.slug, linkedCompanyName: linkedPf?.companyName, linkedCity: linkedPf?.city, linkedState: linkedPf?.state };
               }
             }
 
-            for (const token of finalTokens) {
+            let distinctUserMatches = 0;
+            for (const token of userTokens) {
+              const variants = expandTokenVariants(token);
+              if (variants.some(v => pText.includes(v))) {
+                distinctUserMatches += 1;
+              }
+            }
+            score += distinctUserMatches * 15;
+
+            for (const token of expandedCombinedTokens) {
               if (pTitle.includes(token)) score += 30;
               if (pBrand.includes(token)) score += 20;
               if (pCategory.includes(token)) score += 15;
-              if (pText.includes(token)) score += 10;
+              if (pText.includes(token)) score += 8;
             }
 
             if (isRealEstateQuery && (pCategory.includes("commercial") || pCategory.includes("real estate") || p.type?.toLowerCase().includes("property"))) {
@@ -417,7 +474,14 @@ export async function POST(req: Request) {
               score -= 100;
             }
 
-            return { doc: p, score };
+            return {
+              doc: p,
+              score,
+              linkedPortfolioSlug: linkedPf?.slug,
+              linkedCompanyName: linkedPf?.companyName,
+              linkedCity: linkedPf?.city,
+              linkedState: linkedPf?.state,
+            };
           });
 
           // Filter out heavily negative-scored docs and sort by relevance
@@ -425,7 +489,13 @@ export async function POST(req: Request) {
           dbProducts = scoredDocs
             .filter(item => item.score > 0)
             .sort((a, b) => b.score - a.score)
-            .map(item => item.doc);
+            .map(item => ({
+              ...item.doc,
+              _resolvedPortfolioSlug: item.linkedPortfolioSlug,
+              _resolvedCompanyName: item.linkedCompanyName,
+              _resolvedCity: item.linkedCity,
+              _resolvedState: item.linkedState,
+            }));
         }
 
         // 2b. Strictly apply budget / price boundary filtering (e.g. "under 8 Cr")
@@ -444,54 +514,56 @@ export async function POST(req: Request) {
           dbProducts = priceFiltered;
         }
 
-        // 2b. Accurately resolve Company Profile Showcase (ONLY if query specifically inquires about a company/brand)
+        // 2c. Dynamically resolve Company Profile Showcase against ALL Portfolios in Postgres
         const isFoodOrSkincare = /(ayurmor|moringa|soup|malt|wellness|sprouted|beverage|ragi|nutrition|herbal|health mix|powder|superfood|pureplush|soap|shampoo)/i.test(lowerQuery);
-        const isExplicitAnv = !isFoodOrSkincare && /(anv\s*reealty|anv\s*realty|anv real estate|\banv\b)/i.test(lowerQuery);
-        const isExplicitAyurmor = /(ayurmor|saish\s*technofarms|saish\s*techno)/i.test(lowerQuery);
-        const isExplicitPureplush = /(pureplush|pureplus|pure\s*plush)/i.test(lowerQuery);
+        let foundPortfolio: any = null;
 
-        let targetCompanySlug: string | null = null;
-        if (isExplicitAnv) {
-          targetCompanySlug = "anvreeality";
-        } else if (isExplicitAyurmor) {
-          targetCompanySlug = "ayurmor-more";
-        } else if (isExplicitPureplush) {
-          targetCompanySlug = "pureplush";
+        if (!isFoodOrSkincare) {
+          const allPortfoliosForProfile = await db.orm.public.Portfolio.all();
+          const normalizedQuery = lowerQuery.replace(/[-_]/g, " ");
+          foundPortfolio =
+            allPortfoliosForProfile.find((pf) => {
+              const cName = (pf.companyName || "").toLowerCase().trim();
+              const pSlug = (pf.slug || "").toLowerCase().replace(/[-_]/g, " ").trim();
+              if (cName.length >= 4 && normalizedQuery.includes(cName)) return true;
+              if (pSlug.length >= 4 && normalizedQuery.includes(pSlug)) return true;
+              return false;
+            }) || null;
+
+          if (!foundPortfolio && /(anv\s*reealty|anv\s*realty|anv real estate|\banv\b)/i.test(lowerQuery)) {
+            foundPortfolio =
+              allPortfoliosForProfile.find((pf) => pf.slug.toLowerCase().includes("anvreeality")) ||
+              null;
+          }
         }
 
-        if (targetCompanySlug) {
-          const foundPortfolio = await db.orm.public.Portfolio.where((p) =>
-            p.slug.ilike(`%${targetCompanySlug}%`)
-          ).first();
-
-          if (foundPortfolio) {
-            const pDoc: any = JSON.parse(JSON.stringify(foundPortfolio));
-            matchedCompanyProfile = {
-              name: pDoc.companyName || pDoc.storeName || "Verified Business",
-              ownerName: pDoc.ownerName || pDoc.contactPerson || undefined,
-              businessType: pDoc.businessType || "Verified Merchant",
-              yearEstablished: pDoc.yearEstablished || undefined,
-              tagline: pDoc.tagline || "",
-              about: pDoc.about || "",
-              website: pDoc.website || "",
-              portfolioUrl: `/portfolio/${pDoc.slug}`,
-              phone: pDoc.phone || "",
-              whatsapp: pDoc.whatsapp || "",
-              email: pDoc.email || "",
-              address: pDoc.address || "",
-              city: pDoc.city || "",
-              state: pDoc.state || "",
-              gstin: pDoc.gstin || "",
-              rating: pDoc.rating || 5.0,
-              totalReviews: pDoc.totalReviews || 0,
-              logo: pDoc.logo || "",
-              services: Array.isArray(pDoc.specialities)
-                ? pDoc.specialities.map((s: any) => (typeof s === "object" ? s.title || s.name : String(s)))
-                : Array.isArray(pDoc.categories)
-                ? pDoc.categories
-                : [],
-            };
-          }
+        if (foundPortfolio) {
+          const pDoc: any = JSON.parse(JSON.stringify(foundPortfolio));
+          matchedCompanyProfile = {
+            name: pDoc.companyName || pDoc.storeName || "Verified Business",
+            ownerName: pDoc.ownerName || pDoc.contactPerson || undefined,
+            businessType: pDoc.businessType || "Verified Merchant",
+            yearEstablished: pDoc.yearEstablished || undefined,
+            tagline: pDoc.tagline || "",
+            about: pDoc.about || "",
+            website: pDoc.website || "",
+            portfolioUrl: `/portfolio/${pDoc.slug}`,
+            phone: pDoc.phone || "",
+            whatsapp: pDoc.whatsapp || "",
+            email: pDoc.email || "",
+            address: pDoc.address || "",
+            city: pDoc.city || "",
+            state: pDoc.state || "",
+            gstin: pDoc.gstin || "",
+            rating: pDoc.rating || 5.0,
+            totalReviews: pDoc.totalReviews || 0,
+            logo: pDoc.logo || "",
+            services: Array.isArray(pDoc.specialities)
+              ? pDoc.specialities.map((s: any) => (typeof s === "object" ? s.title || s.name : String(s)))
+              : Array.isArray(pDoc.categories)
+              ? pDoc.categories
+              : [],
+          };
         }
     } catch (dbErr: any) {
       console.error("Prisma Postgres Query Error in search-listings:", dbErr.message);
@@ -524,10 +596,10 @@ export async function POST(req: Request) {
         p.images?.find((img: any) => img.isPrimary)?.url || 
         p.images?.[0]?.url || 
         getCategoryFallbackImage(p.category || "", p.title || p.name || "");
-      const sellerSlug = p.sellerSlug || p.portfolioSlug || "seller";
-      const companyName = p.brand || matchedCompanyProfile?.name || "Verified Seller";
-      const city = p.city || "";
-      const state = p.state || "";
+      const sellerSlug = p._resolvedPortfolioSlug || p.portfolioSlug || p.sellerSlug || "seller";
+      const companyName = p.brand || p._resolvedCompanyName || matchedCompanyProfile?.name || "Verified Seller";
+      const city = p.city || p._resolvedCity || "";
+      const state = p.state || p._resolvedState || "";
       const gstin = p.gstin || undefined;
       
       const priceVal = typeof p.price === "number" ? p.price : (parseFloat(String(p.price).replace(/[^0-9.]/g, "")) || 0);
@@ -582,6 +654,17 @@ export async function POST(req: Request) {
     } else {
       const aiOutput = await generateGeminiSearchResponse(query, rawListings, parsedIntent, matchedCompanyProfile, conversationHistory);
 
+      // Apply OpenAI semantic ranking order when returned
+      if (Array.isArray(aiOutput.rankedListingIds) && aiOutput.rankedListingIds.length > 0 && rawListings.length > 1) {
+        const rankIndex = new Map<string, number>();
+        aiOutput.rankedListingIds.forEach((id, idx) => rankIndex.set(String(id), idx));
+        rawListings.sort((a, b) => {
+          const ra = rankIndex.has(a.id) ? rankIndex.get(a.id)! : Number.MAX_SAFE_INTEGER;
+          const rb = rankIndex.has(b.id) ? rankIndex.get(b.id)! : Number.MAX_SAFE_INTEGER;
+          return ra - rb;
+        });
+      }
+
       summaryText = cleanAiSummaryText(aiOutput.summaryText, rawListings);
       if (!summaryText || summaryText.includes("No result found")) {
         if (rawListings.length > 0) {
@@ -602,12 +685,14 @@ export async function POST(req: Request) {
       effectiveFollowUps = aiOutput.suggestedFollowUps || [];
     }
 
-    // Record real search query into telemetry logs
-    recordSearchQuery({
-      query,
-      visitorId: body.visitorId || undefined,
-      resultsCount: rawListings.length
-    }).catch(() => {});
+    // Record real search query into telemetry logs unless caller (/api/chat/send) already records it
+    if (!body.skipTelemetry) {
+      recordSearchQuery({
+        query,
+        visitorId: body.visitorId || undefined,
+        resultsCount: rawListings.length
+      }).catch(() => {});
+    }
 
     return NextResponse.json({
       success: true,

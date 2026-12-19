@@ -1,19 +1,22 @@
 /**
  * TrueDeal AI Search & Scraping Intelligence Engine
- * Powered by Google Gemini 2.5/3.6 Flash & OpenAI GPT-4o-mini
+ * Powered by OpenAI GPT-4o-mini (Primary) & Google Gemini Flash (Fallback)
  */
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const GEMINI_MODELS = [
-  "gemini-flash-lite-latest",
-  "gemini-3.5-flash-lite",
-  "gemini-3.1-flash-lite",
-  "gemini-3.8-flash",
+  "gemini-2.5-flash",
   "gemini-flash-latest",
-  "gemini-2.5-flash"
+  "gemini-flash-lite-latest"
 ];
 
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY || process.env.AI_API_SECRET || "";
+function getOpenAiApiKey(): string {
+  const key = (process.env.OPENAI_API_KEY || process.env.AI_API_SECRET || "").trim();
+  return key && !key.includes("...") ? key : "";
+}
+
+function getGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || "").trim();
+}
 
 export interface ParsedSearchIntent {
   intent: "search_products" | "search_services" | "search_properties" | "general_qa" | "recommendation";
@@ -89,14 +92,56 @@ export interface GeminiRefinedCompany {
 }
 
 /**
- * Universal AI Caller (Gemini with OpenAI Fallback)
+ * Universal AI Caller (OpenAI Primary when configured, Gemini Fallback)
  */
 async function callAI(systemPrompt: string, userPrompt: string): Promise<string | null> {
-  // 1. Try Gemini models in order
-  if (GEMINI_API_KEY) {
+  const openAiKey = getOpenAiApiKey();
+  const geminiKey = getGeminiApiKey();
+
+  // 1. Try OpenAI first when API key is configured
+  if (openAiKey) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+
+      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${openAiKey}`
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt }
+          ],
+          response_format: { type: "json_object" },
+          temperature: 0.1
+        })
+      });
+
+      clearTimeout(timeout);
+
+      if (response.ok) {
+        const data = await response.json();
+        const text = data?.choices?.[0]?.message?.content;
+        if (text) return text.trim();
+      } else {
+        const errText = await response.text().catch(() => "");
+        console.warn(`OpenAI (${response.status}) notice:`, errText.slice(0, 200));
+      }
+    } catch (err: any) {
+      console.warn("OpenAI primary call notice:", err.message);
+    }
+  }
+
+  // 2. Fallback to Gemini models if OpenAI is unavailable or failed
+  if (geminiKey) {
     for (const model of GEMINI_MODELS) {
       try {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 10000);
 
@@ -133,42 +178,6 @@ async function callAI(systemPrompt: string, userPrompt: string): Promise<string 
     }
   }
 
-  // 2. Try OpenAI fallback if available
-  if (OPENAI_API_KEY && !OPENAI_API_KEY.includes("...")) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 7000);
-
-      const response = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${OPENAI_API_KEY}`
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: "gpt-4o-mini",
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt }
-          ],
-          response_format: { type: "json_object" },
-          temperature: 0.1
-        })
-      });
-
-      clearTimeout(timeout);
-
-      if (response.ok) {
-        const data = await response.json();
-        const text = data?.choices?.[0]?.message?.content;
-        if (text) return text.trim();
-      }
-    } catch (err: any) {
-      console.warn("OpenAI fallback notice:", err.message);
-    }
-  }
-
   return null;
 }
 
@@ -188,16 +197,17 @@ export async function parseSearchIntentWithGemini(
     ? `Recent Conversation Context:\n${conversationHistory.slice(-4).map(m => `${m.role === "user" ? "User" : "Assistant"}: ${m.content.slice(0, 150)}`).join("\n")}\n\n`
     : "";
 
-  const systemPrompt = `You are the TrueDeal AI Search Parser for a comprehensive marketplace featuring:
-- Products (Electronics, Laptops, Hardware, Ayurvedic Health & Wellness, Apparel, etc.)
-- Services (IT Consulting, Software, Legal, Digital Marketing, Corporate Services)
-- Real Estate & Properties (Commercial Offices, 2BHK/3BHK Apartments, Sea-view homes, IT Parks in Pune, Mumbai, Delhi NCR, Bangalore, etc.)
+  const systemPrompt = `You are the TrueDeal AI Search Parser for a comprehensive B2B/B2C marketplace featuring:
+- Construction & Building Materials (Tiles, GVT/Vitrified/Ceramic/Porcelain/Wall/Floor Tiles, Marble, Granite, Cement, TMT Steel, Structural Steel, Bricks, AAC Blocks, Mortar, Plaster, Doors, Windows, Glass, Plumbing Pipes & Sanitaryware, Electrical Cables, Lighting, Solar, EV Charging, Paints, Plywood)
+- Products (Electronics, Laptops, Hardware, Home & Living, Furniture, Ayurvedic Health & Wellness, Apparel)
+- Services (IT Consulting, Contracting, Software, Digital Marketing, Corporate Services)
+- Real Estate & Properties (Commercial Offices, 2BHK/3BHK Apartments, IT Parks, Retail Showrooms in Pune, Mumbai, Delhi NCR, Bangalore, etc.)
 
 Analyze the user's query and return ONLY a valid JSON object with:
 {
   "intent": "search_products" | "search_services" | "search_properties" | "general_qa" | "recommendation",
-  "category": "string (e.g. Electronics, Real Estate, Commercial Properties, Ayurvedic Care, Software Services)",
-  "keywords": ["array", "of", "search", "terms", "synonyms", "and", "tags"],
+  "category": "string (e.g. Floor Tiles, Vitrified Tiles, Construction Materials, Commercial Real Estate, Electronics)",
+  "keywords": ["short", "concise", "search", "terms", "and", "synonyms"],
   "location": { "city": "optional string", "state": "optional string" },
   "priceRange": { "min": optional number, "max": optional number },
   "specs": { "key": "value" },
@@ -205,8 +215,9 @@ Analyze the user's query and return ONLY a valid JSON object with:
 }
 
 CRITICAL RULES:
-- If the current query asks for a different category (e.g. food/wellness like "Moringa", "soup" while previous context was real estate), DO NOT carry over the previous category, seller, or location. The Current User Query ALWAYS dictates the intent.
-- Do not assume a location (e.g. Pune) unless the user's current query or active query specifically mentions it.`;
+- Extract focused, concrete product/material keywords (avoid generic words like "products", "materials", "items", "systems"). Include singular/plural forms when helpful (e.g. "tile", "tiles", "gvt", "vitrified").
+- If the current query asks for a different category than earlier messages, DO NOT carry over the previous category, seller, or location. The Current User Query ALWAYS dictates the intent.
+- Do not assume a location (e.g. Pune) unless the user's current query specifically mentions it.`;
 
   try {
     const rawText = await callAI(systemPrompt, `${historyContext}Current User Query: "${userQuery}"`);
@@ -305,7 +316,7 @@ export async function generateGeminiSearchResponse(
     companyProfile
   };
 
-  const simplifiedListings = candidateListings.slice(0, 8).map(l => ({
+  const simplifiedListings = candidateListings.slice(0, 12).map(l => ({
     id: l.id,
     title: l.title || l.name,
     category: l.category,
@@ -316,6 +327,7 @@ export async function generateGeminiSearchResponse(
     city: l.city,
     state: l.state,
     brand: l.brand,
+    sellerName: l.sellerName,
     description: l.description || l.shortDesc || "",
     specs: l.specs,
     websiteUrl: l.websiteUrl || l.productUrl || ""

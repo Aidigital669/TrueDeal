@@ -108,6 +108,16 @@ export default function AdminExecutiveDashboard() {
             Refresh Telemetry
           </Button>
 
+          <Link href="/admin/categories">
+            <Button
+              variant="outline"
+              className="bg-gray-900/80 border-gray-700 text-pink-300 hover:text-white hover:bg-gray-800 text-xs font-bold rounded-xl h-10 px-3 cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5 mr-1.5 text-pink-400" />
+              Front Icons &amp; Categories
+            </Button>
+          </Link>
+
           <Link href="/admin/crawlers">
             <Button className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-black rounded-xl h-10 px-4 shadow-lg shadow-indigo-600/20 cursor-pointer">
               <Bot className="w-3.5 h-3.5 mr-1.5" />

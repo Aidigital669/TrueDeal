@@ -59,7 +59,8 @@ export async function POST(req: Request) {
           sessionId,
           ip: clientIp,
           userAgent: clientUserAgent,
-          conversationHistory
+          conversationHistory,
+          skipTelemetry: true
         })
       });
 

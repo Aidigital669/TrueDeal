@@ -60,7 +60,7 @@ export default function AdminLayout({
     { name: "Global Catalog", href: "/admin/products", icon: Box },
     { name: "RFQ & Buyer Leads", href: "/admin/inquiries", icon: MessageSquare },
     { name: "Users & Roles", href: "/admin/users", icon: Users },
-    { name: "Marketplace Categories", href: "/admin/categories", icon: Tags },
+    { name: "Front Icons & Categories", href: "/admin/categories", icon: Tags },
     { name: "AI & Web Crawlers", href: "/admin/crawlers", icon: Bot, badge: "TrueDeal AI" },
     { name: "Database & Diagnostics", href: "/admin/database", icon: Database },
     { name: "Platform Settings", href: "/admin/settings", icon: Settings },

@@ -1,6 +1,7 @@
 import { Metadata } from "next";
 import { ChatGPTInterface } from "@/components/chat/ChatGPTInterface";
 import { getCurrentUserSession } from "@/lib/auth-actions";
+import { getPublicFrontCategories } from "@/lib/front-category-service";
 
 export async function generateMetadata(props: {
   searchParams?: Promise<{ q?: string; seller?: string }>;
@@ -45,9 +46,10 @@ export async function generateMetadata(props: {
 export default async function HomePage(props: {
   searchParams?: Promise<{ q?: string; seller?: string }>;
 }) {
-  const [user, searchParams] = await Promise.all([
+  const [user, searchParams, categoryGroups] = await Promise.all([
     getCurrentUserSession(),
     props.searchParams ? props.searchParams : Promise.resolve(undefined),
+    getPublicFrontCategories(),
   ]);
 
   return (
@@ -55,6 +57,7 @@ export default async function HomePage(props: {
       <ChatGPTInterface
         initialQuery={searchParams?.q}
         initialSeller={searchParams?.seller}
+        initialCategoryGroups={categoryGroups}
         currentUser={
           user
             ? {

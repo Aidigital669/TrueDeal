@@ -8,6 +8,12 @@ import { revalidatePath } from "next/cache";
 import { getCurrentUserSession, UserSession } from "./auth-actions";
 import { getRealVisitorAnalytics } from "./telemetry";
 import { isHttpsRequest } from "./cookie-utils";
+import {
+  DEFAULT_CONSTRUCTION_CATEGORIES,
+  FrontCategoryItem,
+  parseCategoryTags,
+} from "./front-categories";
+import { ensureConstructionCategoriesSeeded } from "./front-category-service";
 
 const SESSION_COOKIE_NAME = "truedeal_session";
 
@@ -681,37 +687,27 @@ export async function deleteUserAction(userId: string) {
  */
 export async function getAdminCategoriesList() {
   try {
-    let categories = await db.orm.public.Category.orderBy((c) => c.order.asc()).all();
-
-    if (categories.length === 0) {
-      const defaultCategories = [
-        { name: "Real Estate & Properties", slug: "real-estate", icon: "Building2", count: "1,200+", tags: ["Apartments", "Commercial", "Plots", "Villas"], isFeatured: true, order: 1 },
-        { name: "Electronics & Tech", slug: "electronics", icon: "Laptop", count: "3,500+", tags: ["Laptops", "Smartphones", "Audio", "Monitors"], isFeatured: true, order: 2 },
-        { name: "Ayurveda & Wellness", slug: "ayurveda", icon: "Sparkles", count: "800+", tags: ["Herbal", "Supplements", "Oils", "Organic"], isFeatured: true, order: 3 },
-        { name: "Industrial & Machinery", slug: "industrial", icon: "Store", count: "650+", tags: ["Pumps", "Motors", "Tools", "Equipment"], isFeatured: true, order: 4 },
-        { name: "Fashion & Lifestyle", slug: "fashion", icon: "Tag", count: "2,100+", tags: ["Ethnic", "Footwear", "Apparel", "Jewelry"], isFeatured: true, order: 5 },
-        { name: "Home & Construction", slug: "home", icon: "Home", count: "950+", tags: ["Tiles", "Sanitary", "Lighting", "Paint"], isFeatured: true, order: 6 },
-      ];
-      for (const cat of defaultCategories) {
-        await db.orm.public.Category.upsert({
-          conflictOn: { slug: cat.slug },
-          create: cat,
-          update: cat,
-        });
-      }
-      categories = await db.orm.public.Category.orderBy((c) => c.order.asc()).all();
+    const auth = await verifyAdminSession();
+    if (!auth.isAdmin) {
+      return { success: false, error: "Admin authorization required", categories: [] };
     }
 
-    const formatted = categories.map((c) => ({
-      _id: c.id,
-      name: c.name,
-      slug: c.slug,
-      icon: c.icon || "Tag",
-      count: c.count || "100+",
-      tags: (c.tags as string[]) || [],
-      isFeatured: c.isFeatured !== false,
-      order: c.order || 0,
-    }));
+    const categories = await ensureConstructionCategoriesSeeded();
+
+    const formatted = categories.map((c) => {
+      const items = parseCategoryTags(c.tags);
+      return {
+        _id: c.id,
+        name: c.name,
+        slug: c.slug,
+        icon: c.icon || "faTags",
+        accentColor: c.count || "indigo",
+        items,
+        tags: items.map((i) => i.category),
+        isFeatured: c.isFeatured !== false,
+        order: c.order || 0,
+      };
+    });
 
     return { success: true, categories: formatted };
   } catch (err: any) {
@@ -725,16 +721,55 @@ export async function saveAdminCategoryAction(categoryData: {
   name: string;
   slug: string;
   icon?: string;
+  accentColor?: string;
+  items?: FrontCategoryItem[];
   tags?: string[];
   isFeatured?: boolean;
+  order?: number;
 }) {
   try {
+    const auth = await verifyAdminSession();
+    if (!auth.isAdmin) {
+      return { success: false, error: "Admin authorization required" };
+    }
+
+    const normalizedItems: FrontCategoryItem[] =
+      Array.isArray(categoryData.items) && categoryData.items.length > 0
+        ? categoryData.items
+            .map((item) => {
+              const category = String(item.category || "").trim();
+              const products = String(item.products || "").trim();
+              if (!category) return null;
+              return {
+                category,
+                products: products || category,
+                query: String(
+                  item.query || (products ? `${category}: ${products}` : category)
+                ).trim(),
+              };
+            })
+            .filter((x): x is FrontCategoryItem => x !== null)
+        : parseCategoryTags(categoryData.tags || []);
+
+    let nextOrder = typeof categoryData.order === "number" ? categoryData.order : 0;
+    if (!categoryData._id && nextOrder <= 0) {
+      const existing = await db.orm.public.Category.all();
+      const maxOrder = existing.reduce((max, row) => Math.max(max, row.order || 0), 0);
+      nextOrder = maxOrder + 1;
+    }
+
     const payload = {
       name: categoryData.name.trim(),
-      slug: categoryData.slug.toLowerCase().trim(),
-      icon: categoryData.icon || "Tag",
-      tags: categoryData.tags || [],
+      slug: categoryData.slug
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/(^-|-$)+/g, "") || `category-${Date.now()}`,
+      icon: categoryData.icon || "faTags",
+      count: categoryData.accentColor || "indigo",
+      tags: normalizedItems,
       isFeatured: categoryData.isFeatured !== false,
+      order: nextOrder,
     };
 
     if (categoryData._id) {
@@ -749,6 +784,7 @@ export async function saveAdminCategoryAction(categoryData: {
 
     revalidatePath("/admin/categories");
     revalidatePath("/");
+    revalidatePath("/chat");
     return { success: true };
   } catch (err: any) {
     console.error("saveAdminCategoryAction error:", err);
@@ -756,11 +792,92 @@ export async function saveAdminCategoryAction(categoryData: {
   }
 }
 
+export async function reorderAdminCategoryAction(categoryId: string, direction: "up" | "down") {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.isAdmin) {
+      return { success: false, error: "Admin authorization required" };
+    }
+
+    const rows = await db.orm.public.Category.orderBy((c) => c.order.asc()).all();
+    const idx = rows.findIndex((r) => r.id === categoryId);
+    if (idx < 0) return { success: false, error: "Category not found" };
+
+    const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= rows.length) {
+      return { success: true };
+    }
+
+    const reordered = [...rows];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+
+    for (let i = 0; i < reordered.length; i++) {
+      await db.orm.public.Category.where({ id: reordered[i].id }).update({ order: i + 1 });
+    }
+
+    revalidatePath("/admin/categories");
+    revalidatePath("/");
+    revalidatePath("/chat");
+    return { success: true };
+  } catch (err: any) {
+    console.error("reorderAdminCategoryAction error:", err);
+    return { success: false, error: err.message };
+  }
+}
+
+export async function restoreDefaultConstructionCategoriesAction() {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.isAdmin) {
+      return { success: false, error: "Admin authorization required" };
+    }
+
+    for (const cat of DEFAULT_CONSTRUCTION_CATEGORIES) {
+      await db.orm.public.Category.upsert({
+        conflictOn: { slug: cat.slug },
+        create: {
+          name: cat.groupTitle,
+          slug: cat.slug,
+          icon: cat.iconKey,
+          count: cat.accentColor,
+          tags: cat.items,
+          isFeatured: cat.isFeatured,
+          order: cat.order,
+        },
+        update: {
+          name: cat.groupTitle,
+          icon: cat.iconKey,
+          count: cat.accentColor,
+          tags: cat.items,
+          isFeatured: cat.isFeatured,
+          order: cat.order,
+        },
+      });
+    }
+
+    revalidatePath("/admin/categories");
+    revalidatePath("/");
+    revalidatePath("/chat");
+    return { success: true };
+  } catch (err: any) {
+    console.error("restoreDefaultConstructionCategoriesAction error:", err);
+    return { success: false, error: err.message };
+  }
+}
+
 export async function deleteAdminCategoryAction(categoryId: string) {
   try {
+    const auth = await verifyAdminSession();
+    if (!auth.isAdmin) {
+      return { success: false, error: "Admin authorization required" };
+    }
+
     await db.orm.public.Category.where({ id: categoryId }).deleteAll();
 
     revalidatePath("/admin/categories");
+    revalidatePath("/");
+    revalidatePath("/chat");
     return { success: true };
   } catch (err: any) {
     console.error("deleteAdminCategoryAction error:", err);

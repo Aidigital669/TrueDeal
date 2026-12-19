@@ -36,12 +36,14 @@ import {
   LogIn,
   LogOut,
   CheckCircle2,
-  Building2,
-  Leaf,
-  Laptop,
-  Store,
   Share2
 } from "lucide-react";
+import { FontAwesomeCategoryIcon } from "@/components/chat/ConstructionCategoryIcons";
+import {
+  DEFAULT_CONSTRUCTION_CATEGORIES,
+  FrontCategoryGroup,
+  getAccentStyle
+} from "@/lib/front-categories";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { logoutUserAction } from "@/lib/auth-actions";
@@ -69,6 +71,11 @@ export interface ChatMessage {
   metadata?: {
     appliedFilters?: string[];
     suggestedFollowUps?: string[];
+    categoryOptions?: {
+      category: string;
+      products: string;
+      query: string;
+    }[];
     listings?: any[];
     companyProfile?: any;
   };
@@ -79,6 +86,7 @@ interface ChatGPTInterfaceProps {
   initialSessionId?: string;
   initialQuery?: string;
   initialSeller?: string;
+  initialCategoryGroups?: FrontCategoryGroup[];
   currentUser?: {
     name: string;
     email: string;
@@ -186,9 +194,14 @@ export function ChatGPTInterface({
   initialSessionId,
   initialQuery,
   initialSeller,
+  initialCategoryGroups,
   currentUser
 }: ChatGPTInterfaceProps) {
   const router = useRouter();
+  const categoryGroups =
+    initialCategoryGroups && initialCategoryGroups.length > 0
+      ? initialCategoryGroups
+      : DEFAULT_CONSTRUCTION_CATEGORIES;
 
   // Powerful 3D Eye-Catching Intro Animation on arrival (skips if landing from search link)
   const [showIntro, setShowIntro] = useState(() => {
@@ -202,6 +215,44 @@ export function ChatGPTInterface({
 
   // Marketing & SEO Search Share Helpers
   const [copiedShareQuery, setCopiedShareQuery] = useState<string | null>(null);
+  const [hoveredGroupIndex, setHoveredGroupIndex] = useState<number | null>(null);
+
+  const handleStartCategoryChat = (groupIndex: number) => {
+    const group = categoryGroups[groupIndex];
+    if (!group) return;
+
+    const now = new Date().toISOString();
+    const userMsg: ChatMessage = {
+      sessionId: activeSessionId || "",
+      role: "user",
+      content: group.groupTitle,
+      createdAt: now
+    };
+    const assistantMsg: ChatMessage = {
+      sessionId: activeSessionId || "",
+      role: "assistant",
+      content:
+        group.items.length > 0
+          ? `Select any product category under ${group.groupTitle} below to search suppliers, specifications, and verified listings:`
+          : `Explore suppliers and verified listings for ${group.groupTitle}. Ask any specific product question below or click to search:`,
+      metadata: {
+        categoryOptions:
+          group.items.length > 0
+            ? group.items
+            : [
+                {
+                  category: group.groupTitle,
+                  products: "Search all verified listings & suppliers in this category",
+                  query: group.groupTitle
+                }
+              ]
+      },
+      createdAt: now
+    };
+
+    setHoveredGroupIndex(null);
+    setMessages(prev => [...prev, userMsg, assistantMsg]);
+  };
 
   const handleCopyShareLink = (query: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -1176,7 +1227,7 @@ export function ChatGPTInterface({
                           handleSendMessage();
                         }
                       }}
-                      placeholder="Ask anything or search commercial properties, wellness, laptops..."
+                      placeholder="Ask anything or search cement, TMT steel, aggregates, formwork, properties..."
                       className={`flex-1 bg-transparent text-base sm:text-sm resize-none focus:outline-hidden max-h-[180px] py-1.5 px-1 font-sans leading-relaxed ${t.inputPlaceholder}`}
                     />
 
@@ -1201,41 +1252,48 @@ export function ChatGPTInterface({
                   </div>
                 </div>
 
-                {/* Category quick search icon buttons (pure icons with tooltips) */}
-                <div className="flex items-center justify-center gap-2.5 sm:gap-3.5 mt-1">
-                  {[
-                    {
-                      text: "Commercial offices in Pune",
-                      icon: Building2,
-                      color: "text-blue-500 hover:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 border-blue-500/25 hover:border-blue-500/50 hover:shadow-md hover:shadow-blue-500/20"
-                    },
-                    {
-                      text: "Ayurmor Moringa soup",
-                      icon: Leaf,
-                      color: "text-emerald-500 hover:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/25 hover:border-emerald-500/50 hover:shadow-md hover:shadow-emerald-500/20"
-                    },
-                    {
-                      text: "Tech & Gaming laptops",
-                      icon: Laptop,
-                      color: "text-purple-500 hover:text-purple-400 bg-purple-500/10 hover:bg-purple-500/20 border-purple-500/25 hover:border-purple-500/50 hover:shadow-md hover:shadow-purple-500/20"
-                    },
-                    {
-                      text: "Connect with verified sellers",
-                      icon: Store,
-                      color: "text-amber-500 hover:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/25 hover:border-amber-500/50 hover:shadow-md hover:shadow-amber-500/20"
-                    }
-                  ].map((chip, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => handleSendMessage(chip.text)}
-                      title={chip.text}
-                      aria-label={chip.text}
-                      className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl border flex items-center justify-center transition-all duration-200 cursor-pointer shadow-xs hover:scale-110 active:scale-95 ${chip.color}`}
-                    >
-                      <chip.icon className="w-4 h-4 sm:w-5 sm:h-5" />
-                    </button>
-                  ))}
+                {/* Construction Material main category icon buttons */}
+                <div className="flex flex-col items-center gap-2 mt-1 w-full">
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
+                    {categoryGroups.map((group, groupIdx) => {
+                      const accent = getAccentStyle(group.accentColor);
+                      return (
+                        <button
+                          key={group.slug || group.groupTitle}
+                          type="button"
+                          onClick={() => handleStartCategoryChat(groupIdx)}
+                          onMouseEnter={() => setHoveredGroupIndex(groupIdx)}
+                          onMouseLeave={() =>
+                            setHoveredGroupIndex(prev => (prev === groupIdx ? null : prev))
+                          }
+                          onFocus={() => setHoveredGroupIndex(groupIdx)}
+                          onBlur={() =>
+                            setHoveredGroupIndex(prev => (prev === groupIdx ? null : prev))
+                          }
+                          title={group.groupTitle}
+                          aria-label={group.groupTitle}
+                          className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center transition-all duration-200 cursor-pointer shadow-xs hover:scale-105 active:scale-95 ${t.chipBtn} ${accent.hoverBorderClass}`}
+                        >
+                          <FontAwesomeCategoryIcon
+                            iconKey={group.iconKey}
+                            className={accent.iconClass}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className={`text-[11px] sm:text-xs text-center min-h-[18px] max-w-xl truncate px-2 transition-opacity ${t.subText}`}>
+                    {hoveredGroupIndex !== null && categoryGroups[hoveredGroupIndex] ? (
+                      <span className="font-semibold">
+                        {categoryGroups[hoveredGroupIndex].groupTitle}
+                      </span>
+                    ) : (
+                      <span className="opacity-70">
+                        Select an icon to browse categories in chat
+                      </span>
+                    )}
+                  </p>
                 </div>
               </motion.div>
             )}
@@ -1493,6 +1551,30 @@ export function ChatGPTInterface({
                             </div>
                           )}
 
+                          {/* Category Text Options spawned when clicking a front category icon */}
+                          {msg.metadata?.categoryOptions && msg.metadata.categoryOptions.length > 0 && (
+                            <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
+                              {msg.metadata.categoryOptions.map((opt, optIdx) => (
+                                <button
+                                  key={optIdx}
+                                  type="button"
+                                  onClick={() => handleSendMessage(opt.query)}
+                                  className={`group flex items-center justify-between gap-3 text-left p-3 rounded-xl border transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer ${t.chipBtn}`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs sm:text-sm font-semibold truncate">
+                                      {opt.category}
+                                    </div>
+                                    <div className="text-[11px] opacity-75 line-clamp-2 mt-0.5 leading-snug">
+                                      {opt.products}
+                                    </div>
+                                  </div>
+                                  <ChevronRight className="w-4 h-4 opacity-50 group-hover:opacity-100 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
                           {/* Suggested Follow-up interactive questions */}
                           {msg.metadata?.suggestedFollowUps && msg.metadata.suggestedFollowUps.length > 0 && (
                             <div className="pt-3 space-y-1.5">
@@ -1659,7 +1741,7 @@ export function ChatGPTInterface({
                       handleSendMessage();
                     }
                   }}
-                  placeholder="Ask anything or search commercial properties, wellness, laptops..."
+                  placeholder="Ask anything or search cement, TMT steel, aggregates, formwork, properties..."
                   className={`flex-1 bg-transparent text-base sm:text-sm resize-none focus:outline-hidden max-h-[140px] sm:max-h-[180px] py-1.5 px-1 font-sans leading-relaxed ${t.inputPlaceholder}`}
                 />
 

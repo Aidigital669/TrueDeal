@@ -1,6 +1,7 @@
 import { Metadata } from "next";
 import { ChatGPTInterface } from "@/components/chat/ChatGPTInterface";
 import { getCurrentUserSession } from "@/lib/auth-actions";
+import { getPublicFrontCategories } from "@/lib/front-category-service";
 
 export const metadata: Metadata = {
   title: "TrueDeal AI - Marketplace Assistant",
@@ -19,13 +20,17 @@ export const metadata: Metadata = {
 export default async function ChatSessionPage(props: {
   params: Promise<{ id: string }>;
 }) {
-  const params = await props.params;
-  const user = await getCurrentUserSession();
+  const [params, user, categoryGroups] = await Promise.all([
+    props.params,
+    getCurrentUserSession(),
+    getPublicFrontCategories(),
+  ]);
 
   return (
     <div className="w-full h-[100dvh] overflow-hidden bg-[#212121]">
       <ChatGPTInterface
         initialSessionId={params.id}
+        initialCategoryGroups={categoryGroups}
         currentUser={
           user
             ? {

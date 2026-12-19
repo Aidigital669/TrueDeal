@@ -18,17 +18,19 @@ import {
   persistProductsToPostgres,
 } from "./catalog-import";
 
-function getGeminiApiKey(): string {
-  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.length > 10) {
-    return process.env.GEMINI_API_KEY;
+function getEnvSecret(keyName: string): string {
+  const direct = process.env[keyName];
+  if (direct && direct.length > 10 && !direct.includes("...")) {
+    return direct.trim();
   }
   try {
     const envPath = path.join(/*turbopackIgnore: true*/ process.cwd(), ".env");
     if (fs.existsSync(envPath)) {
       const content = fs.readFileSync(envPath, "utf8");
       for (const line of content.split("\n")) {
-        if (line.startsWith("GEMINI_API_KEY=")) {
-          return line.replace("GEMINI_API_KEY=", "").trim().replace(/^["']|["']$/g, "");
+        if (line.startsWith(`${keyName}=`)) {
+          const val = line.replace(`${keyName}=`, "").trim().replace(/^["']|["']$/g, "");
+          if (val && !val.includes("...")) return val;
         }
       }
     }
@@ -830,8 +832,9 @@ CRITICAL EXTRACTION GUIDELINES:
     let rawItems: any[] = [];
     const coveredVisionPages = new Set<number>();
 
-    const apiKey = getGeminiApiKey();
-    if (availablePages.length > 0 && apiKey) {
+    const apiKey = getEnvSecret("GEMINI_API_KEY");
+    const openAiKey = getEnvSecret("OPENAI_API_KEY");
+    if (availablePages.length > 0 && (apiKey || openAiKey)) {
       log(`Scanning ${availablePages.length} visual page(s) across TrueDeal AI Vision Pipeline...`);
 
       const batches: number[][] = [];
@@ -929,57 +932,112 @@ Return strictly valid JSON:
           }
         }
 
-        // Try model cascade with 25s timeout
-        for (const model of GEMINI_MODELS) {
-          if (Date.now() - startTime > 115_000) break;
+        // Try Gemini model cascade if configured, then fall back to OpenAI Vision
+        let batchExtracted = false;
+        if (apiKey) {
+          for (const model of GEMINI_MODELS) {
+            if (Date.now() - startTime > 115_000) break;
+            try {
+              const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+              const controller = new AbortController();
+              const timeout = setTimeout(() => controller.abort(), 25000);
+
+              const response = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                signal: controller.signal,
+                body: JSON.stringify({
+                  contents: [{ parts: batchParts }],
+                  generationConfig: {
+                    temperature: 0.1,
+                    responseMimeType: "application/json"
+                  }
+                })
+              });
+
+              clearTimeout(timeout);
+
+              if (response.ok) {
+                const data = await response.json();
+                const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text && text.trim().length > 10) {
+                  const cleanedJson = text
+                    .replace(/^```json\s*/i, "")
+                    .replace(/^```\s*/i, "")
+                    .replace(/```\s*$/i, "")
+                    .trim();
+                  const parsed = JSON.parse(cleanedJson);
+                  if (parsed.company && (!companyData.name || companyData.name === "Extracted Merchant")) {
+                    companyData = { ...companyData, ...parsed.company };
+                    log(`Identified merchant: ${companyData.name}`);
+                  }
+                  const bItems = Array.isArray(parsed.items) ? parsed.items : Array.isArray(parsed) ? parsed : [];
+                  if (bItems.length > 0) {
+                    rawItems.push(...bItems);
+                    for (const bp of batchPages) coveredVisionPages.add(bp);
+                    log(`Model [${model}] extracted ${bItems.length} item(s) from pages ${batchPages.join(", ")}.`);
+                    batchExtracted = true;
+                    break;
+                  }
+                }
+              } else {
+                const errData = await response.json().catch(() => ({}));
+                log(`Model [${model}] notice: ${errData?.error?.message?.slice(0, 80) || response.statusText}`);
+              }
+            } catch (err: any) {
+              log(`Model [${model}] exception: ${err.message}`);
+            }
+          }
+        }
+
+        if (!batchExtracted && openAiKey && Date.now() - startTime < 115_000) {
           try {
-            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+            const oaContent: any[] = [{ type: "text", text: promptText }];
+            for (const pNum of batchPages) {
+              const pBuf = pageScreenshotsMap.get(pNum);
+              if (pBuf) {
+                oaContent.push({
+                  type: "image_url",
+                  image_url: { url: `data:image/png;base64,${pBuf.toString("base64")}`, detail: "low" }
+                });
+              }
+            }
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 25000);
-
-            const response = await fetch(endpoint, {
+            const oaRes = await fetch("https://api.openai.com/v1/chat/completions", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${openAiKey}`
+              },
               signal: controller.signal,
               body: JSON.stringify({
-                contents: [{ parts: batchParts }],
-                generationConfig: {
-                  temperature: 0.1,
-                  responseMimeType: "application/json"
-                }
+                model: "gpt-4o-mini",
+                messages: [{ role: "user", content: oaContent }],
+                response_format: { type: "json_object" },
+                temperature: 0.1
               })
             });
-
             clearTimeout(timeout);
-
-            if (response.ok) {
-              const data = await response.json();
-              const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-              if (text && text.trim().length > 10) {
-                const cleanedJson = text
-                  .replace(/^```json\s*/i, "")
-                  .replace(/^```\s*/i, "")
-                  .replace(/```\s*$/i, "")
-                  .trim();
-                const parsed = JSON.parse(cleanedJson);
+            if (oaRes.ok) {
+              const oaData = await oaRes.json();
+              const oaText = oaData?.choices?.[0]?.message?.content;
+              if (oaText && oaText.trim().length > 10) {
+                const parsed = JSON.parse(oaText.trim());
                 if (parsed.company && (!companyData.name || companyData.name === "Extracted Merchant")) {
                   companyData = { ...companyData, ...parsed.company };
-                  log(`Identified merchant: ${companyData.name}`);
+                  log(`Identified merchant (OpenAI): ${companyData.name}`);
                 }
                 const bItems = Array.isArray(parsed.items) ? parsed.items : Array.isArray(parsed) ? parsed : [];
                 if (bItems.length > 0) {
                   rawItems.push(...bItems);
                   for (const bp of batchPages) coveredVisionPages.add(bp);
-                  log(`Model [${model}] extracted ${bItems.length} item(s) from pages ${batchPages.join(", ")}.`);
-                  break;
+                  log(`OpenAI Vision extracted ${bItems.length} item(s) from pages ${batchPages.join(", ")}.`);
                 }
               }
-            } else {
-              const errData = await response.json().catch(() => ({}));
-              log(`Model [${model}] notice: ${errData?.error?.message?.slice(0, 80) || response.statusText}`);
             }
-          } catch (err: any) {
-            log(`Model [${model}] exception: ${err.message}`);
+          } catch (oaErr: any) {
+            log(`OpenAI Vision notice: ${oaErr.message}`);
           }
         }
       };
