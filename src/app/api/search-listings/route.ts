@@ -654,35 +654,56 @@ export async function POST(req: Request) {
     } else {
       const aiOutput = await generateGeminiSearchResponse(query, rawListings, parsedIntent, matchedCompanyProfile, conversationHistory);
 
-      // Apply OpenAI semantic ranking order when returned
-      if (Array.isArray(aiOutput.rankedListingIds) && aiOutput.rankedListingIds.length > 0 && rawListings.length > 1) {
-        const rankIndex = new Map<string, number>();
-        aiOutput.rankedListingIds.forEach((id, idx) => rankIndex.set(String(id), idx));
-        rawListings.sort((a, b) => {
-          const ra = rankIndex.has(a.id) ? rankIndex.get(a.id)! : Number.MAX_SAFE_INTEGER;
-          const rb = rankIndex.has(b.id) ? rankIndex.get(b.id)! : Number.MAX_SAFE_INTEGER;
-          return ra - rb;
-        });
-      }
-
-      summaryText = cleanAiSummaryText(aiOutput.summaryText, rawListings);
-      if (!summaryText || summaryText.includes("No result found")) {
-        if (rawListings.length > 0) {
-          summaryText = `Found **${rawListings.length} verified listing${rawListings.length === 1 ? "" : "s"}** matching your search.`;
-        } else if (matchedCompanyProfile) {
-          summaryText = `Showing verified company profile for **"${matchedCompanyProfile.name}"**.`;
+      // Apply OpenAI semantic verification & ranking when OpenAI evaluated all candidates (<= 12) or top slice
+      let finalListings = rawListings;
+      if (Array.isArray(aiOutput.rankedListingIds)) {
+        const verifiedIds = new Set(aiOutput.rankedListingIds.map(String));
+        if (rawListings.length <= 12) {
+          // OpenAI inspected 100% of candidates: strictly keep only verified relevant listings in AI-ranked order
+          const byId = new Map(rawListings.map(item => [item.id, item]));
+          finalListings = aiOutput.rankedListingIds
+            .map(id => byId.get(String(id)))
+            .filter((x): x is SearchListingItem => Boolean(x));
+        } else if (aiOutput.rankedListingIds.length > 0) {
+          const rankIndex = new Map<string, number>();
+          aiOutput.rankedListingIds.forEach((id, idx) => rankIndex.set(String(id), idx));
+          finalListings = [...rawListings].sort((a, b) => {
+            const ra = rankIndex.has(a.id) ? rankIndex.get(a.id)! : Number.MAX_SAFE_INTEGER;
+            const rb = rankIndex.has(b.id) ? rankIndex.get(b.id)! : Number.MAX_SAFE_INTEGER;
+            return ra - rb;
+          });
+        } else if (!verifiedIds.size && /no\s+result|\b0\s+verified/i.test(aiOutput.summaryText || "")) {
+          finalListings = [];
         }
       }
 
-      effectiveFilters = [...(aiOutput.appliedFilters || ["⚡ Database Verified"])];
-      const userPriceBounds = extractPriceBounds(query, parsedIntent?.priceRange);
-      if (userPriceBounds.maxPrice !== undefined) {
-        const budgetBadge = `💰 Under ₹${userPriceBounds.maxPrice >= 10000000 ? (userPriceBounds.maxPrice / 10000000).toFixed(userPriceBounds.maxPrice % 10000000 === 0 ? 0 : 2) + " Cr" : (userPriceBounds.maxPrice / 100000).toFixed(userPriceBounds.maxPrice % 100000 === 0 ? 0 : 2) + " Lakh"}`;
-        if (!effectiveFilters.some(f => f.toLowerCase().includes("under") || f.includes("₹"))) {
-          effectiveFilters.push(budgetBadge);
+      rawListings.length = 0;
+      rawListings.push(...finalListings);
+
+      if (rawListings.length === 0 && !matchedCompanyProfile) {
+        summaryText = "No result found";
+        effectiveFilters = [];
+        effectiveFollowUps = [];
+      } else {
+        summaryText = cleanAiSummaryText(aiOutput.summaryText, rawListings);
+        if (!summaryText || (summaryText.includes("No result found") && rawListings.length > 0)) {
+          if (rawListings.length > 0) {
+            summaryText = `Found **${rawListings.length} verified listing${rawListings.length === 1 ? "" : "s"}** matching your search.`;
+          } else if (matchedCompanyProfile) {
+            summaryText = `Showing verified company profile for **"${matchedCompanyProfile.name}"**.`;
+          }
         }
+
+        effectiveFilters = [...(aiOutput.appliedFilters || ["⚡ Database Verified"])];
+        const userPriceBounds = extractPriceBounds(query, parsedIntent?.priceRange);
+        if (userPriceBounds.maxPrice !== undefined) {
+          const budgetBadge = `💰 Under ₹${userPriceBounds.maxPrice >= 10000000 ? (userPriceBounds.maxPrice / 10000000).toFixed(userPriceBounds.maxPrice % 10000000 === 0 ? 0 : 2) + " Cr" : (userPriceBounds.maxPrice / 100000).toFixed(userPriceBounds.maxPrice % 100000 === 0 ? 0 : 2) + " Lakh"}`;
+          if (!effectiveFilters.some(f => f.toLowerCase().includes("under") || f.includes("₹"))) {
+            effectiveFilters.push(budgetBadge);
+          }
+        }
+        effectiveFollowUps = aiOutput.suggestedFollowUps || [];
       }
-      effectiveFollowUps = aiOutput.suggestedFollowUps || [];
     }
 
     // Record real search query into telemetry logs unless caller (/api/chat/send) already records it

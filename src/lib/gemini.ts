@@ -351,9 +351,10 @@ CRITICAL RULES (MANDATORY — STRICTLY ENFORCE):
    - DO NOT write out bullet points listing the individual product names, specs, and prices. That creates redundant clutter.
 
 3. STRICT ADHERENCE TO USER FILTERS & SEARCH PARAMETERS:
-   - Only address listings that strictly match what the user searched for.
+   - Only address listings that genuinely match what the user searched for (do not treat a "cement-look tile" as cement bags, or a "brick-pattern wall tile" as clay bricks).
    - If the user specified a budget (e.g. "under ₹8 Cr"), NEVER mention or recommend listings above that budget.
    - If the user specified a city (e.g. "Pune"), focus strictly on that city.
+   - If none of the candidate listings genuinely match the user's search, return "rankedListingIds": [] and "summaryText": "No result found".
 
 4. RESPONSE STRUCTURE (Keep it concise, exactly 1-2 sentences):
    - Factual 1-sentence confirmation of what was found.
