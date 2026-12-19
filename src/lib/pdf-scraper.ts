@@ -38,15 +38,6 @@ function getEnvSecret(keyName: string): string {
   return "";
 }
 
-const GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-3.5-flash-lite",
-  "gemini-flash-latest",
-  "gemini-3.6-flash",
-  "gemini-3.1-flash-lite"
-];
-
 export interface ScrapedPdfItem {
   title: string;
   brand?: string;
@@ -663,6 +654,7 @@ export async function scrapePdfCatalog(options: ScrapePdfOptions): Promise<PdfSc
     const pageTexts: string[] = [];
     const allExtractedImages: string[] = [];
     const pageImagesMap = new Map<number, string[]>();
+    const pageEmbeddedImagesMap = new Map<number, string[]>();
     const pageScreenshotsMap = new Map<number, Buffer>();
     let totalPages = 1;
 
@@ -682,30 +674,39 @@ export async function scrapePdfCatalog(options: ScrapePdfOptions): Promise<PdfSc
       totalPages = infoRes.total || (pageTexts.length > 0 ? pageTexts.length : 1);
       log(`Detected ${totalPages} page(s) in document.`);
 
-      // 2a. High-Resolution Visual Page Captures (up to 40 pages for full multi-page extraction)
+      // 2a. High-Resolution Visual Page Captures across the full PDF (rendered in memory-safe chunks)
       try {
-        log(`Rendering high-resolution page visual captures for authentic photography extraction...`);
-        const maxPagesToRender = Math.min(totalPages, 40);
-        const screenshotRes = await parser.getScreenshot({
-          scale: 1.0,
-          imageBuffer: true,
-          partial: Array.from({ length: maxPagesToRender }, (_, i) => i + 1)
-        });
+        log(`Rendering visual page captures across all ${totalPages} page(s)...`);
+        const maxPagesToRender = Math.min(totalPages, 120);
+        const renderScale = totalPages > 40 ? 0.85 : 1.0;
+        const CHUNK_SIZE = 20;
+        for (let startPage = 1; startPage <= maxPagesToRender; startPage += CHUNK_SIZE) {
+          const endPage = Math.min(maxPagesToRender, startPage + CHUNK_SIZE - 1);
+          const partialPages = Array.from(
+            { length: endPage - startPage + 1 },
+            (_, idx) => startPage + idx
+          );
+          const screenshotRes = await parser.getScreenshot({
+            scale: renderScale,
+            imageBuffer: true,
+            partial: partialPages
+          });
 
-        if (screenshotRes && screenshotRes.pages) {
-          for (const p of screenshotRes.pages) {
-            if (p.data) {
-              const buf = Buffer.from(p.data);
-              pageScreenshotsMap.set(p.pageNumber, buf);
-              const savedUrl = persistExtractedImage(p.data, `${filename}_page`, p.pageNumber, 1);
-              if (savedUrl) {
-                allExtractedImages.push(savedUrl);
-                pageImagesMap.set(p.pageNumber, [savedUrl]);
+          if (screenshotRes && screenshotRes.pages) {
+            for (const p of screenshotRes.pages) {
+              if (p.data) {
+                const buf = Buffer.from(p.data);
+                pageScreenshotsMap.set(p.pageNumber, buf);
+                const savedUrl = persistExtractedImage(p.data, `${filename}_page`, p.pageNumber, 1);
+                if (savedUrl) {
+                  allExtractedImages.push(savedUrl);
+                  pageImagesMap.set(p.pageNumber, [savedUrl]);
+                }
               }
             }
           }
-          log(`Rendered ${pageScreenshotsMap.size} high-resolution visual page capture(s).`);
         }
+        log(`Rendered ${pageScreenshotsMap.size}/${maxPagesToRender} visual page capture(s).`);
       } catch (shotErr: any) {
         log(`Page visual renderer note: ${shotErr.message}`);
       }
@@ -722,6 +723,7 @@ export async function scrapePdfCatalog(options: ScrapePdfOptions): Promise<PdfSc
           let embeddedCount = 0;
           for (const page of imgRes.pages) {
             const pageImgs: string[] = pageImagesMap.get(page.pageNumber) || [];
+            const embedImgs: string[] = pageEmbeddedImagesMap.get(page.pageNumber) || [];
             if (page.images && Array.isArray(page.images)) {
               for (let i = 0; i < page.images.length; i++) {
                 const img = page.images[i];
@@ -733,6 +735,7 @@ export async function scrapePdfCatalog(options: ScrapePdfOptions): Promise<PdfSc
                 }
                 if (savedUrl) {
                   pageImgs.push(savedUrl);
+                  embedImgs.push(savedUrl);
                   allExtractedImages.push(savedUrl);
                   embeddedCount++;
                 }
@@ -740,6 +743,9 @@ export async function scrapePdfCatalog(options: ScrapePdfOptions): Promise<PdfSc
             }
             if (pageImgs.length > 0) {
               pageImagesMap.set(page.pageNumber, pageImgs);
+            }
+            if (embedImgs.length > 0) {
+              pageEmbeddedImagesMap.set(page.pageNumber, embedImgs);
             }
           }
           if (embeddedCount > 0) {
@@ -820,9 +826,9 @@ CRITICAL EXTRACTION GUIDELINES:
   ]
 }`;
 
-    // 4. Multi-Page Batch Vision Scanning Pipeline
-    // Micro-batch pages into 3 pages per prompt with concurrency & time budget so full catalogs scan cleanly
-    const maxVisionPages = Math.min(totalPages, 40);
+    // 4. Full-PDF OpenAI Vision Scanning Pipeline
+    // Batch 2 adjacent pages per prompt with concurrency=4 so spreads/pairs merge naturally across the entire PDF
+    const maxVisionPages = Math.min(totalPages, 120);
     const availablePages: number[] = [];
     for (let p = 1; p <= maxVisionPages; p++) {
       if (pageScreenshotsMap.has(p)) availablePages.push(p);
@@ -832,47 +838,45 @@ CRITICAL EXTRACTION GUIDELINES:
     let rawItems: any[] = [];
     const coveredVisionPages = new Set<number>();
 
-    const apiKey = getEnvSecret("GEMINI_API_KEY");
     const openAiKey = getEnvSecret("OPENAI_API_KEY");
-    if (availablePages.length > 0 && (apiKey || openAiKey)) {
-      log(`Scanning ${availablePages.length} visual page(s) across TrueDeal AI Vision Pipeline...`);
+    if (availablePages.length > 0 && openAiKey) {
+      log(`Calmly scanning full PDF (${availablePages.length}/${totalPages} pages) via OpenAI Vision...`);
 
       const batches: number[][] = [];
-      for (let i = 0; i < availablePages.length; i += 3) {
-        batches.push(availablePages.slice(i, i + 3));
+      for (let i = 0; i < availablePages.length; i += 2) {
+        batches.push(availablePages.slice(i, i + 2));
       }
 
       const runVisionBatch = async (batchPages: number[], bIdx: number) => {
-        if (Date.now() - startTime > 110_000) {
-          log(`Time budget guard reached before batch ${bIdx + 1}; deferring pages ${batchPages.join(", ")} to local extractor.`);
+        if (Date.now() - startTime > 240_000) {
+          log(`Time budget guard reached before batch ${bIdx + 1}; deferring pages ${batchPages.join(", ")}.`);
           return;
         }
         const hasCover = batchPages.includes(1);
-        log(`Vision Scanning Batch ${bIdx + 1}/${batches.length} (Pages ${batchPages.join(", ")})...`);
+        log(`OpenAI Vision Calm Scan ${bIdx + 1}/${batches.length} (Pages ${batchPages.join(", ")})...`);
 
         const promptText = hasCover
           ? `You are TrueDeal AI Vision Catalog Scraper.
 Analyze these ${batchPages.length} catalog page images (Pages ${batchPages.join(", ")}).
-Page 1 is the cover/first page:
+Page 1 is typically the cover/first page:
 - Extract company profile: name, showroom/office address, phone, email, website, tagline.
-For every page in this batch (Pages ${batchPages.join(", ")}), extract EVERY product, tile, material, floor plan, or item shown:
-- "pageNumber": physical 1-based page number where the product appears.
-- "title": exact clean descriptive title (e.g. "VENEER 313 BEIGE"). Never use company address as a title!
-- "category": assign suitable marketplace category ("Properties", "Home & Living", "Industrial Supplies", "Wellness & Food", etc.).
-- "price": numeric price in INR if listed, or 0 if "Price on Request".
-- "description": clear description of texture, finish, applications.
-- "size": string size if indicated (e.g. "60X120CM").
-- "finish": string finish if indicated (e.g. "MATT FINISH").
-- "surface": string surface if indicated (e.g. "SHAPETECH (4D PLUS)").
-- "specs": array of { "key": string, "value": string } (e.g. Size, Type, Surface, Finish, Applications).
-- "imageBox": [ymin, xmin, ymax, xmax] (normalized coordinates 0 to 1000) bounding box of the close-up product photo on that page.
-- "roomBox": [ymin, xmin, ymax, xmax] (normalized coordinates 0 to 1000) bounding box of the architectural / room setting photo if present on that page.
+- Skip pure cover/title/index pages with no actual products.
+For EVERY sellable product, tile, or property on Pages ${batchPages.join(", ")}:
+- Do NOT drop a product's second photo if the item spans across facing pages (e.g., swatch or exterior photo on Page A, and room view / interior / 2nd photo on Page B)!
+- "pageNumber": exact 1-based page number X where the primary/1st product image appears.
+- "imageBox": [ymin, xmin, ymax, xmax] (0 to 1000) bounding box of the primary product photo on pageNumber.
+- "roomPageNumber": exact 1-based page number where the 2nd / room-view / interior / alternate photo appears (can be the SAME pageNumber or the facing page in this batch!).
+- "roomBox": [ymin, xmin, ymax, xmax] (0 to 1000) bounding box of that 2nd / room-view / alternate photo on roomPageNumber.
+- "extraImages": optional array of { "pageNumber": number, "box_2d": [ymin, xmin, ymax, xmax] } if the same product has a 3rd or 4th photo.
+- "title": exact clean descriptive title (never use company address or page numbers).
+- "category", "price" (numeric INR or 0), "description", "size", "finish", "surface", "specs": [{ "key": "string", "value": "string" }].
 Return strictly valid JSON:
 {
   "company": { "name": "string", "address": "string", "phone": "string", "email": "string", "website": "string", "tagline": "string" },
   "items": [
     {
       "pageNumber": 2,
+      "roomPageNumber": 2,
       "title": "string",
       "category": "string",
       "price": 0,
@@ -882,29 +886,33 @@ Return strictly valid JSON:
       "surface": "string",
       "specs": [{ "key": "string", "value": "string" }],
       "imageBox": [200, 600, 450, 950],
-      "roomBox": [20, 20, 500, 600]
+      "roomBox": [20, 20, 500, 600],
+      "extraImages": []
     }
   ]
 }`
           : `You are TrueDeal AI Vision Catalog Scraper.
-Analyze these ${batchPages.length} catalog page images (Pages ${batchPages.join(", ")}).
-Extract EVERY product, tile, material, or catalog item shown on these pages:
-- "pageNumber": physical 1-based page number (${batchPages.join(", ")}) where the product appears.
-- "title": exact clean descriptive title. Never use company address as a title!
-- "category": assign suitable marketplace category.
-- "price": numeric price in INR if listed, or 0 if "Price on Request".
-- "description": clear description of texture, finish, applications.
-- "size": string size if indicated (e.g. "60X120CM").
-- "finish": string finish if indicated.
-- "surface": string surface if indicated.
-- "specs": array of { "key": string, "value": string } (e.g. Size, Type, Surface, Finish, Applications).
-- "imageBox": [ymin, xmin, ymax, xmax] (0 to 1000) bounding box of the close-up product photo.
-- "roomBox": [ymin, xmin, ymax, xmax] (0 to 1000) bounding box of the room setting / installed photo if present.
+Each page image below is explicitly labeled "=== PAGE X ===".
+Analyze Pages ${batchPages.join(", ")} carefully:
+- MULTI-PHOTO & SPREAD RULE: If a product/tile/property has 2 or more photos (for example: photo 1 on Page ${batchPages[0]} and photo 2 / room setting / interior photo on Page ${batchPages[batchPages.length - 1]}, OR two photos on the same page), return ONE item capturing BOTH photos via:
+  * "pageNumber" + "imageBox": 1st / primary product photo
+  * "roomPageNumber" + "roomBox": 2nd / room-setting / alternate photo (always specify the exact page number X where roomBox is located!)
+  * "extraImages": any 3rd/4th photos as [{ "pageNumber": number, "box_2d": [ymin, xmin, ymax, xmax] }]
+- Skip pure cover, index, divider, or thank-you pages with no sellable product.
+For each item return:
+- "pageNumber": exact 1-based page number (${batchPages.join(", ")}) for imageBox.
+- "roomPageNumber": exact 1-based page number (${batchPages.join(", ")}) for roomBox (if present).
+- "title": exact clean descriptive title (never company address or generic text).
+- "category", "price" (numeric INR or 0), "description", "size", "finish", "surface", "specs": [{ "key": "string", "value": "string" }].
+- "imageBox": [ymin, xmin, ymax, xmax] (0 to 1000).
+- "roomBox": [ymin, xmin, ymax, xmax] (0 to 1000) or null.
+- "extraImages": [{ "pageNumber": number, "box_2d": [ymin, xmin, ymax, xmax] }] or [].
 Return strictly valid JSON:
 {
   "items": [
     {
       "pageNumber": ${batchPages[0]},
+      "roomPageNumber": ${batchPages[batchPages.length - 1]},
       "title": "string",
       "category": "string",
       "price": 0,
@@ -914,140 +922,94 @@ Return strictly valid JSON:
       "surface": "string",
       "specs": [{ "key": "string", "value": "string" }],
       "imageBox": [ymin, xmin, ymax, xmax],
-      "roomBox": [ymin, xmin, ymax, xmax]
+      "roomBox": [ymin, xmin, ymax, xmax],
+      "extraImages": []
     }
   ]
 }`;
 
-        const batchParts: any[] = [{ text: promptText }];
-        for (const pNum of batchPages) {
-          const pBuf = pageScreenshotsMap.get(pNum);
-          if (pBuf) {
-            batchParts.push({
-              inlineData: {
-                mimeType: "image/png",
-                data: pBuf.toString("base64")
-              }
-            });
+        if (openAiKey && Date.now() - startTime < 240_000) {
+          const oaContent: any[] = [{ type: "text", text: promptText }];
+          for (const pNum of batchPages) {
+            const pBuf = pageScreenshotsMap.get(pNum);
+            if (pBuf) {
+              oaContent.push({ type: "text", text: `=== PAGE ${pNum} ===` });
+              oaContent.push({
+                type: "image_url",
+                image_url: { url: `data:image/png;base64,${pBuf.toString("base64")}`, detail: "auto" }
+              });
+            }
           }
-        }
 
-        // Try Gemini model cascade if configured, then fall back to OpenAI Vision
-        let batchExtracted = false;
-        if (apiKey) {
-          for (const model of GEMINI_MODELS) {
-            if (Date.now() - startTime > 115_000) break;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (Date.now() - startTime > 240_000) break;
             try {
-              const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
               const controller = new AbortController();
-              const timeout = setTimeout(() => controller.abort(), 25000);
-
-              const response = await fetch(endpoint, {
+              const timeout = setTimeout(() => controller.abort(), 45000);
+              const oaRes = await fetch("https://api.openai.com/v1/chat/completions", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                  "Content-Type": "application/json",
+                  "Authorization": `Bearer ${openAiKey}`
+                },
                 signal: controller.signal,
                 body: JSON.stringify({
-                  contents: [{ parts: batchParts }],
-                  generationConfig: {
-                    temperature: 0.1,
-                    responseMimeType: "application/json"
-                  }
+                  model: "gpt-4o-mini",
+                  messages: [{ role: "user", content: oaContent }],
+                  response_format: { type: "json_object" },
+                  temperature: 0.1,
+                  max_tokens: 3000
                 })
               });
-
               clearTimeout(timeout);
 
-              if (response.ok) {
-                const data = await response.json();
-                const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-                if (text && text.trim().length > 10) {
-                  const cleanedJson = text
-                    .replace(/^```json\s*/i, "")
-                    .replace(/^```\s*/i, "")
-                    .replace(/```\s*$/i, "")
-                    .trim();
-                  const parsed = JSON.parse(cleanedJson);
+              if (oaRes.ok) {
+                const oaData = await oaRes.json();
+                const oaText = oaData?.choices?.[0]?.message?.content;
+                if (oaText && oaText.trim().length > 10) {
+                  const parsed = JSON.parse(oaText.trim());
                   if (parsed.company && (!companyData.name || companyData.name === "Extracted Merchant")) {
                     companyData = { ...companyData, ...parsed.company };
-                    log(`Identified merchant: ${companyData.name}`);
+                    log(`Identified merchant (OpenAI): ${companyData.name}`);
                   }
+                  for (const bp of batchPages) coveredVisionPages.add(bp);
                   const bItems = Array.isArray(parsed.items) ? parsed.items : Array.isArray(parsed) ? parsed : [];
                   if (bItems.length > 0) {
                     rawItems.push(...bItems);
-                    for (const bp of batchPages) coveredVisionPages.add(bp);
-                    log(`Model [${model}] extracted ${bItems.length} item(s) from pages ${batchPages.join(", ")}.`);
-                    batchExtracted = true;
-                    break;
+                    log(`OpenAI Vision extracted ${bItems.length} item(s) from pages ${batchPages.join(", ")}.`);
                   }
                 }
+                break;
+              } else if (oaRes.status === 429 || oaRes.status >= 500) {
+                const waitMs = 1500 * (attempt + 1);
+                log(`OpenAI rate-limit/retry (${oaRes.status}) on pages ${batchPages.join(", ")}; waiting ${waitMs}ms...`);
+                await sleepMs(waitMs);
               } else {
-                const errData = await response.json().catch(() => ({}));
-                log(`Model [${model}] notice: ${errData?.error?.message?.slice(0, 80) || response.statusText}`);
+                const errTxt = await oaRes.text().catch(() => "");
+                log(`OpenAI Vision notice (${oaRes.status}): ${errTxt.slice(0, 120)}`);
+                break;
               }
-            } catch (err: any) {
-              log(`Model [${model}] exception: ${err.message}`);
-            }
-          }
-        }
-
-        if (!batchExtracted && openAiKey && Date.now() - startTime < 115_000) {
-          try {
-            const oaContent: any[] = [{ type: "text", text: promptText }];
-            for (const pNum of batchPages) {
-              const pBuf = pageScreenshotsMap.get(pNum);
-              if (pBuf) {
-                oaContent.push({
-                  type: "image_url",
-                  image_url: { url: `data:image/png;base64,${pBuf.toString("base64")}`, detail: "low" }
-                });
+            } catch (oaErr: any) {
+              if (attempt < 2) {
+                await sleepMs(1200 * (attempt + 1));
+              } else {
+                log(`OpenAI Vision notice: ${oaErr.message}`);
               }
             }
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 25000);
-            const oaRes = await fetch("https://api.openai.com/v1/chat/completions", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "Authorization": `Bearer ${openAiKey}`
-              },
-              signal: controller.signal,
-              body: JSON.stringify({
-                model: "gpt-4o-mini",
-                messages: [{ role: "user", content: oaContent }],
-                response_format: { type: "json_object" },
-                temperature: 0.1
-              })
-            });
-            clearTimeout(timeout);
-            if (oaRes.ok) {
-              const oaData = await oaRes.json();
-              const oaText = oaData?.choices?.[0]?.message?.content;
-              if (oaText && oaText.trim().length > 10) {
-                const parsed = JSON.parse(oaText.trim());
-                if (parsed.company && (!companyData.name || companyData.name === "Extracted Merchant")) {
-                  companyData = { ...companyData, ...parsed.company };
-                  log(`Identified merchant (OpenAI): ${companyData.name}`);
-                }
-                const bItems = Array.isArray(parsed.items) ? parsed.items : Array.isArray(parsed) ? parsed : [];
-                if (bItems.length > 0) {
-                  rawItems.push(...bItems);
-                  for (const bp of batchPages) coveredVisionPages.add(bp);
-                  log(`OpenAI Vision extracted ${bItems.length} item(s) from pages ${batchPages.join(", ")}.`);
-                }
-              }
-            }
-          } catch (oaErr: any) {
-            log(`OpenAI Vision notice: ${oaErr.message}`);
           }
         }
       };
 
+      const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
       const VISION_CONCURRENCY = 2;
       for (let i = 0; i < batches.length; i += VISION_CONCURRENCY) {
-        if (Date.now() - startTime > 110_000) break;
+        if (Date.now() - startTime > 240_000) break;
         await Promise.all(
           batches.slice(i, i + VISION_CONCURRENCY).map((batchPages, offset) => runVisionBatch(batchPages, i + offset))
         );
+        if (i + VISION_CONCURRENCY < batches.length) {
+          await sleepMs(200);
+        }
       }
     }
 
@@ -1115,7 +1077,10 @@ Return strictly valid JSON:
         const pageNum = Number(item.pageNumber) || Math.floor((index / Math.max(1, rawItems.length)) * totalPages) + 1;
         const box_2d = item.imageBox || item.imageLocation?.box_2d || item.box_2d || (Array.isArray(item.imageLocation) ? item.imageLocation : null);
 
-        // Priority 1: Crop the exact authentic product photo from high-res page render using detected bounding box
+        // Priority 1: Crop exact product & secondary photos from their respective page screenshots
+        const roomPageNum =
+          Number(item.roomPageNumber || item.secondPageNumber || item.lifestylePageNumber) || pageNum;
+
         if (box_2d && pageScreenshotsMap.has(pageNum)) {
           const pageBuf = pageScreenshotsMap.get(pageNum)!;
           const cropRes = await cropProductImageFromPage(
@@ -1127,34 +1092,82 @@ Return strictly valid JSON:
             "sample"
           );
           if (cropRes) {
-            assignedImage = cropRes.url;
+            const primaryCropUrl = cropRes.url || cropRes.dataUrl;
+            assignedImage = primaryCropUrl;
             assignedDataUrl = cropRes.dataUrl;
-            allExtractedImages.push(cropRes.url);
-            productImages.push(cropRes.url);
-            log(`Cropped authentic product photo for "${title}" directly from page ${pageNum}!`);
+            if (cropRes.url) allExtractedImages.push(cropRes.url);
+            productImages.push(primaryCropUrl);
+            log(`Cropped primary photo for "${title}" directly from page ${pageNum}!`);
+          }
+        }
 
-            // Also check for lifestyle / room setting photo:
-            // Either from roomBox, lifestyleImageLocation, or if box_2d is on the right half (xmin >= 400), crop the left-hand room photo!
-            const rawLifeBox = item.roomBox || item.lifestyleImageLocation?.box_2d || item.lifestyleBox;
-            const targetLifestyleBox = rawLifeBox || (
-              box_2d[1] >= 400
-                ? [Math.max(0, box_2d[0] - 150), 20, Math.min(1000, box_2d[2] + 150), 570]
-                : null
-            );
+        // Crop 2nd / lifestyle / room photo from roomPageNum (supports facing-page second image!)
+        const rawLifeBox = item.roomBox || item.lifestyleImageLocation?.box_2d || item.lifestyleBox;
+        const targetLifestyleBox =
+          rawLifeBox ||
+          (box_2d && Array.isArray(box_2d) && box_2d[1] >= 400 && roomPageNum === pageNum
+            ? [Math.max(0, box_2d[0] - 150), 20, Math.min(1000, box_2d[2] + 150), 570]
+            : null);
 
-            if (targetLifestyleBox) {
-              const lifeRes = await cropProductImageFromPage(
-                pageBuf,
-                targetLifestyleBox,
-                filename,
-                pageNum,
-                index + 1,
-                "room"
-              );
-              if (lifeRes) {
-                productImages.push(lifeRes.url);
-                log(`Cropped lifestyle room setting photo for "${title}" from page ${pageNum}!`);
+        if (targetLifestyleBox && pageScreenshotsMap.has(roomPageNum)) {
+          const roomBuf = pageScreenshotsMap.get(roomPageNum)!;
+          const lifeRes = await cropProductImageFromPage(
+            roomBuf,
+            targetLifestyleBox,
+            filename,
+            roomPageNum,
+            index + 1,
+            "room"
+          );
+          if (lifeRes) {
+            const roomCropUrl = lifeRes.url || lifeRes.dataUrl;
+            if (roomCropUrl && !productImages.includes(roomCropUrl)) {
+              if (!assignedImage) {
+                assignedImage = roomCropUrl;
+                assignedDataUrl = lifeRes.dataUrl;
               }
+              if (lifeRes.url) allExtractedImages.push(lifeRes.url);
+              productImages.push(roomCropUrl);
+              log(`Cropped 2nd / room photo for "${title}" from page ${roomPageNum}!`);
+            }
+          }
+        }
+
+        // Crop any additional multi-angle/extra images detected on the spread
+        if (Array.isArray(item.extraImages)) {
+          for (let eIdx = 0; eIdx < Math.min(item.extraImages.length, 4); eIdx++) {
+            const extra = item.extraImages[eIdx];
+            const ePage = Number(extra?.pageNumber) || pageNum;
+            const eBox = extra?.box_2d || extra?.imageBox;
+            if (eBox && pageScreenshotsMap.has(ePage)) {
+              const eBuf = pageScreenshotsMap.get(ePage)!;
+              const eRes = await cropProductImageFromPage(
+                eBuf,
+                eBox,
+                filename,
+                ePage,
+                index + 1,
+                `extra_${eIdx + 1}`
+              );
+              const eUrl = eRes?.url || eRes?.dataUrl;
+              if (eUrl && !productImages.includes(eUrl)) {
+                if (eRes?.url) allExtractedImages.push(eRes.url);
+                productImages.push(eUrl);
+              }
+            }
+          }
+        }
+
+        // Supplement with authentic embedded raster photos from pageNum / roomPageNum when fewer than 2 photos exist
+        if (productImages.length < 2) {
+          const candidateEmbeds = [
+            ...(pageEmbeddedImagesMap.get(pageNum) || []),
+            ...(roomPageNum !== pageNum ? pageEmbeddedImagesMap.get(roomPageNum) || [] : []),
+          ];
+          for (const emb of candidateEmbeds) {
+            if (emb && !productImages.includes(emb) && productImages.length < 4) {
+              if (!assignedImage) assignedImage = emb;
+              productImages.push(emb);
             }
           }
         }
@@ -1269,17 +1282,183 @@ Return strictly valid JSON:
       })
     );
 
+    // 7b. Deterministic Merge & Deduplication across pages (e.g. swatch page 11 + room scene page 12 -> 1 tile with all photos)
+    const normalizeTitleKey = (t: string) =>
+      t
+        .toLowerCase()
+        .replace(/\(\s*page\s*\d+\s*\)/gi, "")
+        .replace(/\b(room\s*view|room\s*setting|installed\s*view|lifestyle|swatch)\b/gi, "")
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+
+    const mergeIntoTarget = (target: ScrapedPdfItem, dup: ScrapedPdfItem) => {
+      const mergedImages = Array.from(
+        new Set([...(target.images || []), ...(dup.images || [])].filter(Boolean))
+      );
+      if (mergedImages.length > 0) {
+        target.images = mergedImages;
+        if (!target.primaryImage || target.primaryImage.startsWith("https://images.unsplash.com")) {
+          target.primaryImage = mergedImages[0];
+        }
+      }
+      if (!target.dataUrl && dup.dataUrl) target.dataUrl = dup.dataUrl;
+      if ((!target.price || target.price === 0) && dup.price > 0) target.price = dup.price;
+      if (dup.description && dup.description.length > (target.description?.length || 0)) {
+        target.description = dup.description;
+      }
+      const existingSpecKeys = new Set((target.specs || []).map((s) => s.key.toLowerCase().trim()));
+      for (const sp of dup.specs || []) {
+        if (sp.key && sp.value && !existingSpecKeys.has(sp.key.toLowerCase().trim())) {
+          target.specs = target.specs || [];
+          target.specs.push(sp);
+          existingSpecKeys.add(sp.key.toLowerCase().trim());
+        }
+      }
+      if (dup.pageNumber && (!target.pageNumber || dup.pageNumber < target.pageNumber)) {
+        target.pageNumber = dup.pageNumber;
+      }
+    };
+
+    const dedupMap = new Map<string, ScrapedPdfItem>();
+    for (const prod of products) {
+      const key = normalizeTitleKey(prod.title) || prod.title.toLowerCase();
+      const existing = dedupMap.get(key);
+      if (existing) {
+        mergeIntoTarget(existing, prod);
+      } else {
+        dedupMap.set(key, { ...prod });
+      }
+    }
+
+    let finalProducts: ScrapedPdfItem[] = Array.from(dedupMap.values());
+    const exactDedupMergedCount = products.length - finalProducts.length;
+    if (exactDedupMergedCount > 0) {
+      log(`Merged ${exactDedupMergedCount} repeated tile/product entry(ies) across facing pages (combining photos & specs).`);
+    }
+
+    // 7c. Final OpenAI Full-PDF Verification & Semantic Deduplication Pass
+    if (openAiKey && finalProducts.length > 1) {
+      try {
+        log(`Running final OpenAI verification across ${finalProducts.length} extracted item(s)...`);
+        const compactCatalog = finalProducts.map((p, idx) => ({
+          index: idx,
+          page: p.pageNumber,
+          title: p.title,
+          category: p.category,
+          brand: p.brand,
+          specs: (p.specs || []).slice(0, 4).map((s) => `${s.key}:${s.value}`).join(", "),
+        }));
+
+        const auditRes = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${openAiKey}`,
+          },
+          body: JSON.stringify({
+            model: "gpt-4o-mini",
+            response_format: { type: "json_object" },
+            temperature: 0.1,
+            max_tokens: 2000,
+            messages: [
+              {
+                role: "system",
+                content: `You are TrueDeal AI's Final Catalog Auditor.
+Inspect this full list of products extracted from a multi-page PDF catalog ("${filename}").
+Identify:
+1. "merges": pairs of indexes representing the SAME product/tile (e.g. "Arena Rose" and "Arena Rose Decor", or slight OCR typo duplicates on adjacent pages). Keep the cleaner entry as keepIndex and set duplicateIndex to merge its photos into keepIndex.
+2. "removeIndexes": indexes of non-product junk lines (cover page title, table of contents, company address/contact page, "Thank you", generic filler).
+3. "titleUpdates": optional cleaner product titles if any index has OCR artifacts or trailing room/page labels.
+Be conservative: do NOT merge genuinely distinct tile designs/colors (e.g., "Nazari Verde" and "Nazari Rosso" are different products; only merge true duplicates of the same design).
+Return strictly JSON:
+{
+  "merges": [{"keepIndex": 0, "duplicateIndex": 1}],
+  "removeIndexes": [],
+  "titleUpdates": [{"index": 0, "title": "Clean Title", "category": "Clean Category"}]
+}`,
+              },
+              {
+                role: "user",
+                content: JSON.stringify(compactCatalog),
+              },
+            ],
+          }),
+        });
+
+        if (auditRes.ok) {
+          const auditData = await auditRes.json();
+          const auditText = auditData?.choices?.[0]?.message?.content;
+          if (auditText) {
+            const audit = JSON.parse(auditText.trim());
+            const removed = new Set<number>();
+
+            if (Array.isArray(audit.merges)) {
+              let aiMergedCount = 0;
+              for (const m of audit.merges) {
+                const keepIdx = Number(m?.keepIndex);
+                const dupIdx = Number(m?.duplicateIndex);
+                if (
+                  Number.isInteger(keepIdx) &&
+                  Number.isInteger(dupIdx) &&
+                  keepIdx !== dupIdx &&
+                  finalProducts[keepIdx] &&
+                  finalProducts[dupIdx] &&
+                  !removed.has(dupIdx)
+                ) {
+                  mergeIntoTarget(finalProducts[keepIdx], finalProducts[dupIdx]);
+                  removed.add(dupIdx);
+                  aiMergedCount++;
+                }
+              }
+              if (aiMergedCount > 0) {
+                log(`OpenAI Auditor merged ${aiMergedCount} additional near-duplicate tile entry(ies).`);
+              }
+            }
+
+            if (Array.isArray(audit.titleUpdates)) {
+              for (const upd of audit.titleUpdates) {
+                const idx = Number(upd?.index);
+                if (Number.isInteger(idx) && finalProducts[idx] && !removed.has(idx)) {
+                  if (upd.title && String(upd.title).trim().length >= 2) {
+                    finalProducts[idx].title = String(upd.title).trim();
+                  }
+                  if (upd.category && String(upd.category).trim().length >= 2) {
+                    finalProducts[idx].category = String(upd.category).trim();
+                  }
+                }
+              }
+            }
+
+            if (Array.isArray(audit.removeIndexes)) {
+              for (const rIdx of audit.removeIndexes) {
+                const idx = Number(rIdx);
+                if (Number.isInteger(idx) && finalProducts[idx]) {
+                  removed.add(idx);
+                }
+              }
+            }
+
+            if (removed.size > 0) {
+              finalProducts = finalProducts.filter((_, idx) => !removed.has(idx));
+            }
+          }
+        }
+      } catch (auditErr: any) {
+        log(`OpenAI catalog audit notice: ${auditErr.message}`);
+      }
+    }
+
     // Collect detected categories
     const categoriesSet = new Set<string>();
-    products.forEach(p => { if (p.category) categoriesSet.add(p.category); });
+    finalProducts.forEach(p => { if (p.category) categoriesSet.add(p.category); });
 
     // 8. Optional Auto-Import to Prisma Postgres Catalog
     let totalImported = 0;
-    if (options.autoImport && products.length > 0) {
-      log(`Auto-importing ${products.length} products to Prisma Postgres (sellerSlug: ${sellerSlug})...`);
+    if (options.autoImport && finalProducts.length > 0) {
+      log(`Auto-importing ${finalProducts.length} unique products to Prisma Postgres (sellerSlug: ${sellerSlug})...`);
       try {
         await ensureSellerAccountForSlug(options.sellerSlug || sellerSlug, companyData);
-        const docs = products.map((product, idx) =>
+        const docs = finalProducts.map((product, idx) =>
           buildImportedProductDoc(
             {
               ...product,
@@ -1294,7 +1473,7 @@ Return strictly valid JSON:
         );
         const persistRes = await persistProductsToPostgres(docs, sellerSlug);
         totalImported = persistRes.savedCount;
-        products.forEach((p) => {
+        finalProducts.forEach((p) => {
           p.importedToDb = true;
         });
 
@@ -1305,15 +1484,15 @@ Return strictly valid JSON:
     }
 
     const processingTimeMs = Date.now() - startTime;
-    log(`Scraping pipeline successfully completed in ${(processingTimeMs / 1000).toFixed(2)}s.`);
+    log(`Scraping pipeline completed cleanly in ${(processingTimeMs / 1000).toFixed(2)}s with ${finalProducts.length} unique verified product(s).`);
 
     return {
       success: true,
       filename,
       company: companyData,
-      products,
+      products: finalProducts,
       stats: {
-        totalExtracted: products.length,
+        totalExtracted: finalProducts.length,
         totalImported,
         totalImages: allExtractedImages.length,
         categories: Array.from(categoriesSet),

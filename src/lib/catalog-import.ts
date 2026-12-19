@@ -140,16 +140,27 @@ export function buildImportedProductDoc(
       ? String(productData.image)
       : normalizedImagesList[0] || getCategoryFallbackImage(productData.category || "", title));
 
+  const persistedImages: string[] = [];
+  for (let i = 0; i < normalizedImagesList.length; i++) {
+    const imgUrl = normalizedImagesList[i];
+    if (imgUrl.startsWith("data:image/")) {
+      const saved = persistDataUrlToDisk(imgUrl, `${diskPrefix}_${i + 1}`);
+      if (saved) persistedImages.push(saved);
+    } else {
+      persistedImages.push(imgUrl);
+    }
+  }
+
   let diskUrl = "";
   if (candidateImg.startsWith("data:image/")) {
-    diskUrl = persistDataUrlToDisk(candidateImg, diskPrefix);
+    diskUrl = persistedImages[0] || persistDataUrlToDisk(candidateImg, diskPrefix);
   }
 
   const primaryImg = diskUrl || candidateImg;
-  const nonDataImages = normalizedImagesList.filter((u) => !u.startsWith("data:image/"));
+  const dedupedUrls = Array.from(new Set(persistedImages.filter(Boolean)));
   const allImages: Array<{ url: string; isPrimary: boolean }> =
-    nonDataImages.length > 0
-      ? nonDataImages.map((url, i) => ({ url, isPrimary: i === 0 }))
+    dedupedUrls.length > 0
+      ? dedupedUrls.map((url, i) => ({ url, isPrimary: i === 0 }))
       : [{ url: primaryImg, isPrimary: true }];
 
   if (diskUrl && !allImages.some((img) => img.url === diskUrl)) {

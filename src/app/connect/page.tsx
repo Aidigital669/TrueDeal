@@ -3035,24 +3035,56 @@ function ConnectWebsiteContent() {
                           </div>
 
                           <div className="flex gap-3.5 items-start">
-                            {(item.dataUrl || item.primaryImage) && (
-                              <div className="relative group/thumb shrink-0">
-                                <img 
-                                  src={item.dataUrl || item.primaryImage} 
-                                  alt={item.title} 
-                                  className="w-18 h-18 sm:w-20 sm:h-20 rounded-xl sm:rounded-2xl object-cover border border-gray-200 shrink-0 bg-gray-50 shadow-xs"
-                                  onError={(e: any) => {
-                                    if (item.category?.toLowerCase().includes("stone") || item.title?.toLowerCase().includes("stone") || item.title?.toLowerCase().includes("tile")) {
-                                      e.target.src = "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=400&q=80";
-                                    } else {
-                                      e.target.src = "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=400&q=80";
-                                    }
-                                  }}
-                                />
+                            {(item.dataUrl || item.primaryImage || item.images?.[0]) && (
+                              <div className="shrink-0 space-y-1.5">
+                                <div className="relative group/thumb">
+                                  <img 
+                                    src={item.dataUrl || item.primaryImage || item.images?.[0]} 
+                                    alt={item.title} 
+                                    className="w-18 h-18 sm:w-20 sm:h-20 rounded-xl sm:rounded-2xl object-cover border border-gray-200 shrink-0 bg-gray-50 shadow-xs"
+                                    onError={(e: any) => {
+                                      if (item.category?.toLowerCase().includes("stone") || item.title?.toLowerCase().includes("stone") || item.title?.toLowerCase().includes("tile")) {
+                                        e.target.src = "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=400&q=80";
+                                      } else {
+                                        e.target.src = "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=400&q=80";
+                                      }
+                                    }}
+                                  />
+                                  {item.images && item.images.length > 1 && (
+                                    <span className="absolute bottom-1 right-1 bg-black/75 text-white text-[9px] font-bold px-1.5 py-0.5 rounded backdrop-blur-xs">
+                                      {item.images.length} photos
+                                    </span>
+                                  )}
+                                </div>
                                 {item.images && item.images.length > 1 && (
-                                  <span className="absolute bottom-1 right-1 bg-black/75 text-white text-[9px] font-bold px-1.5 py-0.5 rounded backdrop-blur-xs">
-                                    {item.images.length} photos
-                                  </span>
+                                  <div className="flex items-center gap-1 flex-wrap max-w-[84px]">
+                                    {item.images.slice(0, 4).map((thumbUrl: string, tIdx: number) => (
+                                      <button
+                                        key={tIdx}
+                                        type="button"
+                                        onClick={() => {
+                                          setPdfResult((prev: any) => {
+                                            if (!prev?.products) return prev;
+                                            const nextProducts = [...prev.products];
+                                            nextProducts[idx] = {
+                                              ...nextProducts[idx],
+                                              primaryImage: thumbUrl,
+                                              dataUrl: thumbUrl.startsWith("data:image/") ? thumbUrl : undefined,
+                                            };
+                                            return { ...prev, products: nextProducts };
+                                          });
+                                        }}
+                                        className={`w-4 h-4 sm:w-[18px] sm:h-[18px] rounded overflow-hidden border cursor-pointer transition-all ${
+                                          (item.dataUrl || item.primaryImage) === thumbUrl
+                                            ? "border-purple-600 ring-1 ring-purple-400"
+                                            : "border-gray-300 opacity-80 hover:opacity-100"
+                                        }`}
+                                        title={`Photo ${tIdx + 1}`}
+                                      >
+                                        <img src={thumbUrl} alt="" className="w-full h-full object-cover" />
+                                      </button>
+                                    ))}
+                                  </div>
                                 )}
                               </div>
                             )}

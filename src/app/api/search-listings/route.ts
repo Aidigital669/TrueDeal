@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { db } from "@/prisma/db";
-import { parseSearchIntentWithGemini, generateGeminiSearchResponse, generateGeminiConversationalAnswer } from "@/lib/gemini";
+import {
+  parseSearchIntentWithOpenAI,
+  generateOpenAISearchResponse,
+  generateOpenAIConversationalAnswer,
+  answerCatalogQueryWithAI,
+  findSemanticMatchesWithOpenAI,
+} from "@/lib/openai";
 import { recordSearchQuery } from "@/lib/telemetry";
 import { getCategoryFallbackImage } from "@/lib/image-extractor";
 import { cleanSellerSlug } from "@/lib/slug-utils";
@@ -32,8 +38,8 @@ export interface SearchListingItem {
 }
 
 const STOPWORDS = new Set([
-  "in", "a", "an", "the", "for", "is", "of", "and", "to", "with", "per", "on", "at", 
-  "by", "or", "show", "me", "find", "get", "search", "give", "list", "listing", 
+  "in", "a", "an", "the", "for", "is", "of", "and", "to", "with", "per", "on", "at",
+  "by", "or", "show", "me", "find", "get", "search", "give", "list", "listing",
   "listings", "all", "type", "near", "under", "need", "want", "please", "chatgpt",
   "can", "you", "tell", "about", "what", "are", "do", "does", "have", "some", "any", "from",
   "who", "where", "when", "why", "how", "much", "many", "price", "prices", "cost", "costs",
@@ -238,7 +244,7 @@ export async function POST(req: Request) {
 
     // Instant conversational response for greetings, chit-chat, identity, or general questions (Never return listings!)
     if (isConversational) {
-      const conversationalAnswer = await generateGeminiConversationalAnswer(query, conversationHistory);
+      const conversationalAnswer = await generateOpenAIConversationalAnswer(query, conversationHistory);
       return NextResponse.json({
         success: true,
         query,
@@ -258,11 +264,11 @@ export async function POST(req: Request) {
     const searchTokens = rawTokens.filter(t => t.length >= 2 && !STOPWORDS.has(t));
     const fallbackTokens = searchTokens.length > 0 ? searchTokens : rawTokens.filter(t => t.length >= 2);
 
-    // 1. Natural language intent parsing with AI
+    // 1. Natural language intent parsing with OpenAI
     let parsedIntent: any = { intent: "search_products", keywords: fallbackTokens };
     try {
-      parsedIntent = await parseSearchIntentWithGemini(query, conversationHistory);
-    } catch {}
+      parsedIntent = await parseSearchIntentWithOpenAI(query, conversationHistory);
+    } catch { }
 
     // Clean extracted keywords against stopwords
     const cleanAiKeywords = (parsedIntent.keywords || [])
@@ -270,13 +276,13 @@ export async function POST(req: Request) {
       .filter((k: string) => k.length >= 2 && !STOPWORDS.has(k));
 
     // Check if query is conversational question (Q&A without product search intent)
-    const isGeneralQA = 
+    const isGeneralQA =
       (parsedIntent.intent === "general_qa" || parsedIntent.intent === "chit_chat" || parsedIntent.intent === "greeting") &&
       searchTokens.length === 0 &&
       cleanAiKeywords.length === 0;
 
     if (isGeneralQA) {
-      const conversationalAnswer = await generateGeminiConversationalAnswer(query, conversationHistory);
+      const conversationalAnswer = await generateOpenAIConversationalAnswer(query, conversationHistory);
       return NextResponse.json({
         success: true,
         query,
@@ -292,7 +298,7 @@ export async function POST(req: Request) {
       });
     }
 
-    const isExplicitCatalogBrowse = 
+    const isExplicitCatalogBrowse =
       /^(all|all\s+products|all\s+listings|browse|browse\s+all|browse\s+catalog|show\s+all|show\s+all\s+products|explore|explore\s+all|catalog|view\s+all|view\s+all\s+products)$/i.test(lowerQuery);
 
     const combinedTokens = Array.from(new Set([...fallbackTokens, ...cleanAiKeywords])).filter(t => t.length >= 2);
@@ -315,7 +321,7 @@ export async function POST(req: Request) {
         dbProducts = candidateDocs.slice(0, 20);
       } else {
         if (searchTokens.length === 0 && cleanAiKeywords.length === 0) {
-          const conversationalAnswer = await generateGeminiConversationalAnswer(query, conversationHistory);
+          const conversationalAnswer = await generateOpenAIConversationalAnswer(query, conversationHistory);
           return NextResponse.json({
             success: true,
             query,
@@ -393,178 +399,243 @@ export async function POST(req: Request) {
           return expandedCombinedTokens.some((token) => haystack.includes(token));
         });
 
-          // Category Intent Detection & Hard Isolation
-          const isRealEstateQuery = /(commercial|office|retail|property|properties|real estate|showroom|eon|wtc|kharadi|baner|workstation|bare-shell|plug-and-play)/i.test(lowerQuery);
-          const isFoodWellnessQuery = /(ayurmor|moringa|soup|malt|wellness|sprouted|beverage|ragi|nutrition|herbal|health mix|powder|superfood)/i.test(lowerQuery);
-          const isSkincareQuery = /(pureplush|pureplus|soap|soaps|shampoo|facewash|facepack|waxing|kesh oil|hair wash|sheabutter|clay|organic skincare|haircare|botanical)/i.test(lowerQuery);
+        // Category Intent Detection & Hard Isolation
+        const isRealEstateQuery = /(commercial|office|retail|property|properties|real estate|showroom|eon|wtc|kharadi|baner|workstation|bare-shell|plug-and-play)/i.test(lowerQuery);
+        const isFoodWellnessQuery = /(ayurmor|moringa|soup|malt|wellness|sprouted|beverage|ragi|nutrition|herbal|health mix|powder|superfood)/i.test(lowerQuery);
+        const isSkincareQuery = /(pureplush|pureplus|soap|soaps|shampoo|facewash|facepack|waxing|kesh oil|hair wash|sheabutter|clay|organic skincare|haircare|botanical)/i.test(lowerQuery);
 
-          // Hard cross-category isolation (Never mix real estate with food/wellness/skincare)
-          if (isFoodWellnessQuery) {
-            candidateDocs = candidateDocs.filter(p => {
-              const pCat = (p.category || "").toLowerCase();
-              const pType = (p.type || "").toLowerCase();
-              const pTitle = (p.title || p.name || "").toLowerCase();
-              return !pCat.includes("commercial") && !pCat.includes("real estate") && !pType.includes("property") && !pTitle.includes("office") && !pTitle.includes("showroom");
-            });
-          } else if (isRealEstateQuery) {
-            candidateDocs = candidateDocs.filter(p => {
-              const pCat = (p.category || "").toLowerCase();
-              const pBrand = (p.brand || "").toLowerCase();
-              return !pCat.includes("soup") && !pCat.includes("wellness") && !pCat.includes("powder") && !pBrand.includes("ayurmor") && !pBrand.includes("pureplush");
-            });
-          } else if (isSkincareQuery) {
-            candidateDocs = candidateDocs.filter(p => {
-              const pCat = (p.category || "").toLowerCase();
-              const pType = (p.type || "").toLowerCase();
-              return !pCat.includes("commercial") && !pCat.includes("real estate") && !pType.includes("property");
-            });
+        // Hard cross-category isolation (Never mix real estate with food/wellness/skincare)
+        if (isFoodWellnessQuery) {
+          candidateDocs = candidateDocs.filter(p => {
+            const pCat = (p.category || "").toLowerCase();
+            const pType = (p.type || "").toLowerCase();
+            const pTitle = (p.title || p.name || "").toLowerCase();
+            return !pCat.includes("commercial") && !pCat.includes("real estate") && !pType.includes("property") && !pTitle.includes("office") && !pTitle.includes("showroom");
+          });
+        } else if (isRealEstateQuery) {
+          candidateDocs = candidateDocs.filter(p => {
+            const pCat = (p.category || "").toLowerCase();
+            const pBrand = (p.brand || "").toLowerCase();
+            return !pCat.includes("soup") && !pCat.includes("wellness") && !pCat.includes("powder") && !pBrand.includes("ayurmor") && !pBrand.includes("pureplush");
+          });
+        } else if (isSkincareQuery) {
+          candidateDocs = candidateDocs.filter(p => {
+            const pCat = (p.category || "").toLowerCase();
+            const pType = (p.type || "").toLowerCase();
+            return !pCat.includes("commercial") && !pCat.includes("real estate") && !pType.includes("property");
+          });
+        }
+
+        const isTaxonomyPrompt =
+          (query.includes(":") && query.includes(",")) ||
+          /\b(all|types of|varieties|categories|collection)\b/i.test(lowerQuery);
+
+        const scoredDocs = candidateDocs.map(p => {
+          let score = 0;
+          const linkedPf = resolveLinkedPortfolio(p);
+          const pTitle = (p.title || p.name || "").toLowerCase();
+          const pBrand = `${p.brand || ""} ${linkedPf?.companyName || ""}`.toLowerCase();
+          const pCategory = (p.category || "").toLowerCase();
+          const pLocation = `${linkedPf?.city || ""} ${linkedPf?.state || ""}`.toLowerCase();
+          const specsStr = Array.isArray(p.specs)
+            ? p.specs.map((s: any) => `${s?.key || ""} ${s?.value || ""}`).join(" ")
+            : "";
+          const pText = `${pTitle} ${pCategory} ${pBrand} ${pLocation} ${p.shortDesc || ""} ${p.description || ""} ${(p.aiKeywords || []).join(" ")} ${specsStr}`.toLowerCase();
+
+          // Require at least one user-supplied token variant to match when user provided explicit keywords
+          if (expandedUserTokens.length > 0) {
+            const matchesUserToken = expandedUserTokens.some(token => pText.includes(token));
+            if (!matchesUserToken) {
+              return { doc: p, score: 0, distinctUserMatches: 0, exactPhraseMatch: false, linkedPortfolioSlug: linkedPf?.slug, linkedCompanyName: linkedPf?.companyName, linkedCity: linkedPf?.city, linkedState: linkedPf?.state };
+            }
           }
 
-          const scoredDocs = candidateDocs.map(p => {
-            let score = 0;
+          let distinctUserMatches = 0;
+          for (const token of userTokens) {
+            const variants = expandTokenVariants(token);
+            if (variants.some(v => pText.includes(v))) {
+              distinctUserMatches += 1;
+            }
+          }
+          const exactPhraseMatch = lowerQuery.length >= 3 && (pTitle === lowerQuery || pTitle.includes(lowerQuery));
+          if (exactPhraseMatch) {
+            score += 200;
+          }
+          score += distinctUserMatches * 25;
+
+          for (const token of expandedCombinedTokens) {
+            if (pTitle.includes(token)) score += 30;
+            if (pBrand.includes(token)) score += 20;
+            if (pCategory.includes(token)) score += 15;
+            if (pText.includes(token)) score += 8;
+          }
+
+          if (isRealEstateQuery && (pCategory.includes("commercial") || pCategory.includes("real estate") || p.type?.toLowerCase().includes("property"))) {
+            score += 50;
+          } else if (isRealEstateQuery && !pCategory.includes("commercial") && !pCategory.includes("real estate")) {
+            score -= 100;
+          }
+
+          if (isFoodWellnessQuery && (pCategory.includes("soup") || pCategory.includes("wellness") || pCategory.includes("malt") || pBrand.includes("ayurmor") || pCategory.includes("ayurvedic"))) {
+            score += 50;
+          } else if (isFoodWellnessQuery && (pCategory.includes("commercial") || pCategory.includes("real estate"))) {
+            score -= 100;
+          }
+
+          if (isSkincareQuery && (pCategory.includes("soap") || pCategory.includes("shampoo") || pCategory.includes("powder") || pCategory.includes("oil") || pCategory.includes("care") || pBrand.includes("pureplush") || pBrand.includes("pureplus"))) {
+            score += 50;
+          } else if (isSkincareQuery && (pCategory.includes("commercial") || pCategory.includes("real estate"))) {
+            score -= 100;
+          }
+
+          return {
+            doc: p,
+            score,
+            distinctUserMatches,
+            exactPhraseMatch,
+            linkedPortfolioSlug: linkedPf?.slug,
+            linkedCompanyName: linkedPf?.companyName,
+            linkedCity: linkedPf?.city,
+            linkedState: linkedPf?.state,
+          };
+        });
+
+        let positiveDocs = scoredDocs.filter(item => item.score > 0);
+        const maxDistinct = positiveDocs.reduce((m, item) => Math.max(m, item.distinctUserMatches), 0);
+
+        // If the user typed a specific multi-word search (e.g. "morish decor") and at least one item matches ALL words,
+        // drop partial 1-word collisions (like unrelated "Monstera Decor", "JARDANI DECOR", etc.).
+        if (!isTaxonomyPrompt && userTokens.length >= 2 && maxDistinct === userTokens.length) {
+          positiveDocs = positiveDocs.filter(item => item.distinctUserMatches === userTokens.length);
+        }
+
+        // If multi-word search has no full match (e.g. typo "maurish decor" or non-existent "Portland cement bags"),
+        // or exact token match returned 0 items, ask OpenAI semantic/typo matcher across active catalog.
+        const needsSemanticResolution =
+          !isTaxonomyPrompt &&
+          (positiveDocs.length === 0 || (userTokens.length >= 2 && maxDistinct < userTokens.length));
+
+        if (needsSemanticResolution && activeRows.length > 0) {
+          const catalogForAI = activeRows.map(p => {
             const linkedPf = resolveLinkedPortfolio(p);
-            const pTitle = (p.title || p.name || "").toLowerCase();
-            const pBrand = `${p.brand || ""} ${linkedPf?.companyName || ""}`.toLowerCase();
-            const pCategory = (p.category || "").toLowerCase();
-            const pLocation = `${linkedPf?.city || ""} ${linkedPf?.state || ""}`.toLowerCase();
-            const specsStr = Array.isArray(p.specs)
-              ? p.specs.map((s: any) => `${s?.key || ""} ${s?.value || ""}`).join(" ")
-              : "";
-            const pText = `${pTitle} ${pCategory} ${pBrand} ${pLocation} ${p.shortDesc || ""} ${p.description || ""} ${(p.aiKeywords || []).join(" ")} ${specsStr}`.toLowerCase();
-
-            // Require at least one user-supplied token variant to match when user provided explicit keywords
-            if (expandedUserTokens.length > 0) {
-              const matchesUserToken = expandedUserTokens.some(token => pText.includes(token));
-              if (!matchesUserToken) {
-                return { doc: p, score: 0, linkedPortfolioSlug: linkedPf?.slug, linkedCompanyName: linkedPf?.companyName, linkedCity: linkedPf?.city, linkedState: linkedPf?.state };
-              }
-            }
-
-            let distinctUserMatches = 0;
-            for (const token of userTokens) {
-              const variants = expandTokenVariants(token);
-              if (variants.some(v => pText.includes(v))) {
-                distinctUserMatches += 1;
-              }
-            }
-            score += distinctUserMatches * 15;
-
-            for (const token of expandedCombinedTokens) {
-              if (pTitle.includes(token)) score += 30;
-              if (pBrand.includes(token)) score += 20;
-              if (pCategory.includes(token)) score += 15;
-              if (pText.includes(token)) score += 8;
-            }
-
-            if (isRealEstateQuery && (pCategory.includes("commercial") || pCategory.includes("real estate") || p.type?.toLowerCase().includes("property"))) {
-              score += 50;
-            } else if (isRealEstateQuery && !pCategory.includes("commercial") && !pCategory.includes("real estate")) {
-              score -= 100;
-            }
-
-            if (isFoodWellnessQuery && (pCategory.includes("soup") || pCategory.includes("wellness") || pCategory.includes("malt") || pBrand.includes("ayurmor") || pCategory.includes("ayurvedic"))) {
-              score += 50;
-            } else if (isFoodWellnessQuery && (pCategory.includes("commercial") || pCategory.includes("real estate"))) {
-              score -= 100;
-            }
-
-            if (isSkincareQuery && (pCategory.includes("soap") || pCategory.includes("shampoo") || pCategory.includes("powder") || pCategory.includes("oil") || pCategory.includes("care") || pBrand.includes("pureplush") || pBrand.includes("pureplus"))) {
-              score += 50;
-            } else if (isSkincareQuery && (pCategory.includes("commercial") || pCategory.includes("real estate"))) {
-              score -= 100;
-            }
-
+            const rawBrand = (p.brand || "").trim();
+            const displayBrand = rawBrand && rawBrand.toLowerCase() !== "truedeal"
+              ? rawBrand
+              : (linkedPf?.companyName || rawBrand || "");
             return {
-              doc: p,
-              score,
-              linkedPortfolioSlug: linkedPf?.slug,
-              linkedCompanyName: linkedPf?.companyName,
-              linkedCity: linkedPf?.city,
-              linkedState: linkedPf?.state,
+              id: String(p.id),
+              title: p.title || p.name || "",
+              category: p.category || "",
+              brand: displayBrand,
+              sellerName: linkedPf?.companyName || "",
+              shortDesc: p.shortDesc || p.description || "",
             };
           });
-
-          // Filter out heavily negative-scored docs and sort by relevance
-          // STRICT RULE: If score is 0 or less, NEVER return random or fallback docs!
-          dbProducts = scoredDocs
-            .filter(item => item.score > 0)
-            .sort((a, b) => b.score - a.score)
-            .map(item => ({
-              ...item.doc,
-              _resolvedPortfolioSlug: item.linkedPortfolioSlug,
-              _resolvedCompanyName: item.linkedCompanyName,
-              _resolvedCity: item.linkedCity,
-              _resolvedState: item.linkedState,
-            }));
-        }
-
-        // 2b. Strictly apply budget / price boundary filtering (e.g. "under 8 Cr")
-        const priceBounds = extractPriceBounds(query, parsedIntent?.priceRange);
-        if (priceBounds.maxPrice !== undefined || priceBounds.minPrice !== undefined) {
-          const priceFiltered = dbProducts.filter(p => {
-            const pVal = parseProductPrice(p.price);
-            if (pVal > 0) {
-              if (priceBounds.maxPrice !== undefined && pVal > priceBounds.maxPrice) return false;
-              if (priceBounds.minPrice !== undefined && pVal < priceBounds.minPrice) return false;
-              return true;
-            }
-            return false;
-          });
-          // Strictly enforce budget ceiling so out-of-budget items are never returned
-          dbProducts = priceFiltered;
-        }
-
-        // 2c. Dynamically resolve Company Profile Showcase against ALL Portfolios in Postgres
-        const isFoodOrSkincare = /(ayurmor|moringa|soup|malt|wellness|sprouted|beverage|ragi|nutrition|herbal|health mix|powder|superfood|pureplush|soap|shampoo)/i.test(lowerQuery);
-        let foundPortfolio: any = null;
-
-        if (!isFoodOrSkincare) {
-          const allPortfoliosForProfile = await db.orm.public.Portfolio.all();
-          const normalizedQuery = lowerQuery.replace(/[-_]/g, " ");
-          foundPortfolio =
-            allPortfoliosForProfile.find((pf) => {
-              const cName = (pf.companyName || "").toLowerCase().trim();
-              const pSlug = (pf.slug || "").toLowerCase().replace(/[-_]/g, " ").trim();
-              if (cName.length >= 4 && normalizedQuery.includes(cName)) return true;
-              if (pSlug.length >= 4 && normalizedQuery.includes(pSlug)) return true;
-              return false;
-            }) || null;
-
-          if (!foundPortfolio && /(anv\s*reealty|anv\s*realty|anv real estate|\banv\b)/i.test(lowerQuery)) {
-            foundPortfolio =
-              allPortfoliosForProfile.find((pf) => pf.slug.toLowerCase().includes("anvreeality")) ||
-              null;
+          const semanticIds = await findSemanticMatchesWithOpenAI(query, catalogForAI);
+          if (semanticIds !== null) {
+            const idOrder = new Map(semanticIds.map((id, idx) => [id, idx]));
+            positiveDocs = activeRows
+              .filter(p => idOrder.has(String(p.id)))
+              .sort((a, b) => (idOrder.get(String(a.id)) ?? 999) - (idOrder.get(String(b.id)) ?? 999))
+              .map(p => {
+                const linkedPf = resolveLinkedPortfolio(p);
+                return {
+                  doc: p,
+                  score: 100,
+                  distinctUserMatches: userTokens.length,
+                  exactPhraseMatch: false,
+                  linkedPortfolioSlug: linkedPf?.slug,
+                  linkedCompanyName: linkedPf?.companyName,
+                  linkedCity: linkedPf?.city,
+                  linkedState: linkedPf?.state,
+                };
+              });
           }
         }
 
-        if (foundPortfolio) {
-          const pDoc: any = JSON.parse(JSON.stringify(foundPortfolio));
-          matchedCompanyProfile = {
-            name: pDoc.companyName || pDoc.storeName || "Verified Business",
-            ownerName: pDoc.ownerName || pDoc.contactPerson || undefined,
-            businessType: pDoc.businessType || "Verified Merchant",
-            yearEstablished: pDoc.yearEstablished || undefined,
-            tagline: pDoc.tagline || "",
-            about: pDoc.about || "",
-            website: pDoc.website || "",
-            portfolioUrl: `/portfolio/${pDoc.slug}`,
-            phone: pDoc.phone || "",
-            whatsapp: pDoc.whatsapp || "",
-            email: pDoc.email || "",
-            address: pDoc.address || "",
-            city: pDoc.city || "",
-            state: pDoc.state || "",
-            gstin: pDoc.gstin || "",
-            rating: pDoc.rating || 5.0,
-            totalReviews: pDoc.totalReviews || 0,
-            logo: pDoc.logo || "",
-            services: Array.isArray(pDoc.specialities)
-              ? pDoc.specialities.map((s: any) => (typeof s === "object" ? s.title || s.name : String(s)))
-              : Array.isArray(pDoc.categories)
+        // Sort strictly by relevance (exact phrase -> distinct token coverage -> score)
+        dbProducts = positiveDocs
+          .sort((a, b) =>
+            Number(b.exactPhraseMatch) - Number(a.exactPhraseMatch) ||
+            b.distinctUserMatches - a.distinctUserMatches ||
+            b.score - a.score
+          )
+          .map(item => ({
+            ...item.doc,
+            _resolvedPortfolioSlug: item.linkedPortfolioSlug,
+            _resolvedCompanyName: item.linkedCompanyName,
+            _resolvedCity: item.linkedCity,
+            _resolvedState: item.linkedState,
+          }));
+      }
+
+      // 2b. Strictly apply budget / price boundary filtering (e.g. "under 8 Cr")
+      const priceBounds = extractPriceBounds(query, parsedIntent?.priceRange);
+      if (priceBounds.maxPrice !== undefined || priceBounds.minPrice !== undefined) {
+        const priceFiltered = dbProducts.filter(p => {
+          const pVal = parseProductPrice(p.price);
+          if (pVal > 0) {
+            if (priceBounds.maxPrice !== undefined && pVal > priceBounds.maxPrice) return false;
+            if (priceBounds.minPrice !== undefined && pVal < priceBounds.minPrice) return false;
+            return true;
+          }
+          return false;
+        });
+        // Strictly enforce budget ceiling so out-of-budget items are never returned
+        dbProducts = priceFiltered;
+      }
+
+      // 2c. Dynamically resolve Company Profile Showcase against ALL Portfolios in Postgres
+      const isFoodOrSkincare = /(ayurmor|moringa|soup|malt|wellness|sprouted|beverage|ragi|nutrition|herbal|health mix|powder|superfood|pureplush|soap|shampoo)/i.test(lowerQuery);
+      let foundPortfolio: any = null;
+
+      if (!isFoodOrSkincare) {
+        const allPortfoliosForProfile = await db.orm.public.Portfolio.all();
+        const normalizedQuery = lowerQuery.replace(/[-_]/g, " ");
+        foundPortfolio =
+          allPortfoliosForProfile.find((pf) => {
+            const cName = (pf.companyName || "").toLowerCase().trim();
+            const pSlug = (pf.slug || "").toLowerCase().replace(/[-_]/g, " ").trim();
+            if (cName.length >= 4 && normalizedQuery.includes(cName)) return true;
+            if (pSlug.length >= 4 && normalizedQuery.includes(pSlug)) return true;
+            return false;
+          }) || null;
+
+        if (!foundPortfolio && /(anv\s*reealty|anv\s*realty|anv real estate|\banv\b)/i.test(lowerQuery)) {
+          foundPortfolio =
+            allPortfoliosForProfile.find((pf) => pf.slug.toLowerCase().includes("anvreeality")) ||
+            null;
+        }
+      }
+
+      if (foundPortfolio) {
+        const pDoc: any = JSON.parse(JSON.stringify(foundPortfolio));
+        matchedCompanyProfile = {
+          name: pDoc.companyName || pDoc.storeName || "Verified Business",
+          ownerName: pDoc.ownerName || pDoc.contactPerson || undefined,
+          businessType: pDoc.businessType || "Verified Merchant",
+          yearEstablished: pDoc.yearEstablished || undefined,
+          tagline: pDoc.tagline || "",
+          about: pDoc.about || "",
+          website: pDoc.website || "",
+          portfolioUrl: `/portfolio/${pDoc.slug}`,
+          phone: pDoc.phone || "",
+          whatsapp: pDoc.whatsapp || "",
+          email: pDoc.email || "",
+          address: pDoc.address || "",
+          city: pDoc.city || "",
+          state: pDoc.state || "",
+          gstin: pDoc.gstin || "",
+          rating: pDoc.rating || 5.0,
+          totalReviews: pDoc.totalReviews || 0,
+          logo: pDoc.logo || "",
+          services: Array.isArray(pDoc.specialities)
+            ? pDoc.specialities.map((s: any) => (typeof s === "object" ? s.title || s.name : String(s)))
+            : Array.isArray(pDoc.categories)
               ? pDoc.categories
               : [],
-          };
-        }
+        };
+      }
     } catch (dbErr: any) {
       console.error("Prisma Postgres Query Error in search-listings:", dbErr.message);
     }
@@ -590,24 +661,28 @@ export async function POST(req: Request) {
     });
 
     const rawListings: SearchListingItem[] = uniqueDbProducts.map((p, pIdx) => {
-      const primaryImg = p.dataUrl || 
-        p.image || 
-        p.primaryImage || 
-        p.images?.find((img: any) => img.isPrimary)?.url || 
-        p.images?.[0]?.url || 
+      const primaryImg = p.dataUrl ||
+        p.image ||
+        p.primaryImage ||
+        p.images?.find((img: any) => img.isPrimary)?.url ||
+        p.images?.[0]?.url ||
         getCategoryFallbackImage(p.category || "", p.title || p.name || "");
       const sellerSlug = p._resolvedPortfolioSlug || p.portfolioSlug || p.sellerSlug || "seller";
-      const companyName = p.brand || p._resolvedCompanyName || matchedCompanyProfile?.name || "Verified Seller";
+      const rawBrand = (p.brand || "").trim();
+      const companyName =
+        rawBrand && rawBrand.toLowerCase() !== "truedeal"
+          ? rawBrand
+          : p._resolvedCompanyName || matchedCompanyProfile?.name || rawBrand || "Verified Seller";
       const city = p.city || p._resolvedCity || "";
       const state = p.state || p._resolvedState || "";
       const gstin = p.gstin || undefined;
-      
+
       const priceVal = typeof p.price === "number" ? p.price : (parseFloat(String(p.price).replace(/[^0-9.]/g, "")) || 0);
-      const formattedPrice = priceVal >= 10000000 
-        ? `₹${(priceVal / 10000000).toFixed(2)} Cr` 
-        : priceVal >= 100000 
-          ? `₹${(priceVal / 100000).toFixed(2)} Lakh` 
-          : priceVal > 0 
+      const formattedPrice = priceVal >= 10000000
+        ? `₹${(priceVal / 10000000).toFixed(2)} Cr`
+        : priceVal >= 100000
+          ? `₹${(priceVal / 100000).toFixed(2)} Lakh`
+          : priceVal > 0
             ? `₹${priceVal.toLocaleString("en-IN")}`
             : "Contact for Pricing";
 
@@ -627,8 +702,8 @@ export async function POST(req: Request) {
         badgeColor: p.badgeType === "rera" ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-emerald-50 text-emerald-700 border-emerald-200",
         image: primaryImg,
         description: p.description || p.shortDesc || "Verified catalog listing in database.",
-        specs: Array.isArray(p.specs) 
-          ? p.specs.map((s: any) => typeof s === "object" ? `${s.key}: ${s.value}` : String(s)) 
+        specs: Array.isArray(p.specs)
+          ? p.specs.map((s: any) => typeof s === "object" ? `${s.key}: ${s.value}` : String(s))
           : ["Database Verified"],
         link: `/portfolio/${sellerSlug}`,
         websiteUrl: p.sourceUrl || p.buyUrl || p.productUrl || p.website || matchedCompanyProfile?.website || "",
@@ -642,38 +717,71 @@ export async function POST(req: Request) {
       };
     });
 
-    // 4. Generate Conversational Intelligence based strictly on real database listings
+    // 4. Generate Conversational Intelligence based strictly on real database listings verified by OpenAI
     let summaryText = "";
     let effectiveFilters: string[] = [];
     let effectiveFollowUps: string[] = [];
 
-    if (rawListings.length === 0 && !matchedCompanyProfile) {
+    const isCatalogOverviewQuestion =
+      rawListings.length === 0 &&
+      !matchedCompanyProfile &&
+      /\b(brand|brands|seller|sellers|vendor|vendors|company|companies|store|stores|category|categories|catalog|inventory|what\s+do\s+you\s+(sell|have))\b/i.test(
+        lowerQuery
+      );
+
+    if (isCatalogOverviewQuestion) {
+      const [allActive, allPf] = await Promise.all([
+        db.orm.public.Product.where({ isActive: true }).limit(1000).all(),
+        db.orm.public.Portfolio.all(),
+      ]);
+      const brands = Array.from(
+        new Set(allActive.map((p) => (p.brand || "").trim()).filter(Boolean))
+      ).slice(0, 20);
+      const productCategories = Array.from(
+        new Set(allActive.map((p) => (p.category || "").trim()).filter(Boolean))
+      ).slice(0, 20);
+      const sellers = allPf
+        .map((pf) => ({
+          name: (pf.companyName || pf.slug || "").trim(),
+          city: pf.city || undefined,
+        }))
+        .filter((s) => Boolean(s.name))
+        .slice(0, 20);
+
+      const qaRes = await answerCatalogQueryWithAI(
+        query,
+        {
+          totalActiveProducts: allActive.length,
+          brands,
+          productCategories,
+          sellers,
+        },
+        conversationHistory
+      );
+      summaryText = qaRes.text;
+      effectiveFilters = ["🗄️ Live Database Summary", "🤖 OpenAI Verified"];
+      effectiveFollowUps = qaRes.suggestedFollowUps;
+    } else if (rawListings.length === 0 && !matchedCompanyProfile) {
       summaryText = "No result found";
       effectiveFilters = [];
       effectiveFollowUps = [];
     } else {
-      const aiOutput = await generateGeminiSearchResponse(query, rawListings, parsedIntent, matchedCompanyProfile, conversationHistory);
+      const aiOutput = await generateOpenAISearchResponse(query, rawListings, parsedIntent, matchedCompanyProfile, conversationHistory);
 
-      // Apply OpenAI semantic verification & ranking when OpenAI evaluated all candidates (<= 12) or top slice
+      // Apply full OpenAI verification & ranking across all inspected candidates (up to 80)
       let finalListings = rawListings;
-      if (Array.isArray(aiOutput.rankedListingIds)) {
-        const verifiedIds = new Set(aiOutput.rankedListingIds.map(String));
-        if (rawListings.length <= 12) {
-          // OpenAI inspected 100% of candidates: strictly keep only verified relevant listings in AI-ranked order
-          const byId = new Map(rawListings.map(item => [item.id, item]));
-          finalListings = aiOutput.rankedListingIds
-            .map(id => byId.get(String(id)))
-            .filter((x): x is SearchListingItem => Boolean(x));
-        } else if (aiOutput.rankedListingIds.length > 0) {
-          const rankIndex = new Map<string, number>();
-          aiOutput.rankedListingIds.forEach((id, idx) => rankIndex.set(String(id), idx));
-          finalListings = [...rawListings].sort((a, b) => {
-            const ra = rankIndex.has(a.id) ? rankIndex.get(a.id)! : Number.MAX_SAFE_INTEGER;
-            const rb = rankIndex.has(b.id) ? rankIndex.get(b.id)! : Number.MAX_SAFE_INTEGER;
-            return ra - rb;
-          });
-        } else if (!verifiedIds.size && /no\s+result|\b0\s+verified/i.test(aiOutput.summaryText || "")) {
-          finalListings = [];
+      if (aiOutput.usedLiveAI && Array.isArray(aiOutput.rankedListingIds)) {
+        const inspectedSlice = rawListings.slice(0, 80);
+        const byId = new Map(inspectedSlice.map(item => [item.id, item]));
+        const verifiedHead = aiOutput.rankedListingIds
+          .map(id => byId.get(String(id)))
+          .filter((x): x is SearchListingItem => Boolean(x));
+
+        if (rawListings.length <= 80) {
+          finalListings = verifiedHead;
+        } else {
+          // If OpenAI returned empty for top 80, return empty; otherwise append remaining uninspected tail
+          finalListings = verifiedHead.length === 0 ? [] : [...verifiedHead, ...rawListings.slice(80)];
         }
       }
 
@@ -712,7 +820,7 @@ export async function POST(req: Request) {
         query,
         visitorId: body.visitorId || undefined,
         resultsCount: rawListings.length
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return NextResponse.json({

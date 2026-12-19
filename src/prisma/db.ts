@@ -18,6 +18,37 @@ const globalForDb = globalThis as unknown as {
   __truedealPrismaDb?: TrueDealDb;
 };
 
+export function isTransientDbError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || "");
+  const name = String((err as any)?.name || "");
+  return /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|Connection terminated|SqlConnectionError|terminating connection/i.test(
+    `${name} ${msg}`
+  );
+}
+
+export function resetDb(): void {
+  globalForDb.__truedealPrismaDb = undefined;
+}
+
+export async function withDbRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (!isTransientDbError(err) || attempt === maxRetries) {
+        throw err;
+      }
+      if (attempt >= 1) {
+        resetDb();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
 export function createStandaloneDb(url?: string): TrueDealDb {
   const connectionUrl = url || process.env["DATABASE_URL"];
   if (!connectionUrl || !connectionUrl.startsWith("postgres")) {
