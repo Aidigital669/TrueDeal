@@ -1205,6 +1205,14 @@ function ConnectWebsiteContent() {
                         <img 
                           src={singleProduct.images[selectedImgIndex] || singleProduct.primaryImage} 
                           alt={singleProduct.title}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (!target.dataset.hasFallback) {
+                              target.dataset.hasFallback = "true";
+                              target.src = "https://images.unsplash.com/photo-1557821552-17105176677c?w=800&q=80";
+                            }
+                          }}
                           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />
                       ) : (
@@ -1261,7 +1269,7 @@ function ConnectWebsiteContent() {
                                 : "border-gray-200 opacity-70 hover:opacity-100"
                             }`}
                           >
-                            <img src={img} alt="" className="w-full h-full object-cover" />
+                            <img src={img} alt="" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.style.opacity = "0.25"; }} className="w-full h-full object-cover" />
                           </button>
                         ) : null)}
                       </div>

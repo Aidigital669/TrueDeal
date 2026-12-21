@@ -556,6 +556,21 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ slug
                                 <img
                                   src={p.image}
                                   alt={p.title}
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    const target = e.currentTarget;
+                                    if (!target.dataset.hasFallback) {
+                                      target.dataset.hasFallback = "true";
+                                      const txt = `${p.category || ""} ${p.title || ""}`.toLowerCase();
+                                      if (/(tile|stone|marble|granite|floor|wall|ceramic|porcelain)/i.test(txt)) {
+                                        target.src = "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=800&q=80";
+                                      } else if (/(chair|desk|workstation|table|sofa|furniture|decor|home)/i.test(txt)) {
+                                        target.src = "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=800&q=80";
+                                      } else {
+                                        target.src = "https://images.unsplash.com/photo-1557821552-17105176677c?w=800&q=80";
+                                      }
+                                    }
+                                  }}
                                   className="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform duration-500"
                                 />
                               ) : (

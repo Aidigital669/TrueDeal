@@ -582,7 +582,15 @@ function scanRawHtmlImages(html: string, baseUrl: string, targetTitle?: string):
  */
 export function getCategoryFallbackImage(category: string, title: string): string {
   const text = `${category || ""} ${title || ""}`.toLowerCase();
-  
+
+  if (text.includes("tile") || text.includes("stone") || text.includes("marble") || text.includes("granite") || text.includes("floor") || text.includes("paving") || text.includes("paver") || text.includes("wall") || text.includes("cladding") || text.includes("slate") || text.includes("ceramic") || text.includes("porcelain") || text.includes("vitrified") || text.includes("gvt")) {
+    return "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=1400&q=85";
+  }
+
+  if (text.includes("home") || text.includes("living") || text.includes("chair") || text.includes("desk") || text.includes("workstation") || text.includes("headrest") || text.includes("table") || text.includes("sofa") || text.includes("furniture") || text.includes("decor") || text.includes("kitchen") || text.includes("lighting") || text.includes("cabinet") || text.includes("wardrobe")) {
+    return "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=1400&q=85";
+  }
+
   if (text.includes("real estate") || text.includes("property") || text.includes("commercial") || text.includes("office") || text.includes("shop") || text.includes("showroom") || text.includes("sq.ft") || text.includes("sqft") || text.includes("pune") || text.includes("apartment") || text.includes("flat") || text.includes("villa") || text.includes("land") || text.includes("plot") || text.includes("premise") || text.includes("warehouse")) {
     if (text.includes("shop") || text.includes("showroom") || text.includes("retail")) {
       return "https://images.unsplash.com/photo-1555529669-e69e7aa0ba9a?w=1400&q=85";
@@ -610,14 +618,6 @@ export function getCategoryFallbackImage(category: string, title: string): strin
 
   if (text.includes("clothing") || text.includes("apparel") || text.includes("fashion") || text.includes("dress") || text.includes("shirt") || text.includes("wear") || text.includes("shoe")) {
     return "https://images.unsplash.com/photo-1445205170230-053b83016050?w=1400&q=85";
-  }
-
-  if (text.includes("tile") || text.includes("stone") || text.includes("marble") || text.includes("granite") || text.includes("floor") || text.includes("paving") || text.includes("paver") || text.includes("wall") || text.includes("cladding") || text.includes("slate") || text.includes("ceramic") || text.includes("porcelain")) {
-    return "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=1400&q=85";
-  }
-
-  if (text.includes("home") || text.includes("living") || text.includes("chair") || text.includes("table") || text.includes("sofa") || text.includes("furniture") || text.includes("decor") || text.includes("kitchen") || text.includes("lighting")) {
-    return "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=1400&q=85";
   }
 
   if (text.includes("laptop") || text.includes("computer") || text.includes("phone") || text.includes("gadget") || text.includes("electronics") || text.includes("headphone") || text.includes("audio")) {

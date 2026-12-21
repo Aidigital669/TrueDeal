@@ -5,6 +5,7 @@ import { and, or } from "@prisma/orm-postgres/orm-client";
 import { cleanSellerSlug } from "./slug-utils";
 import { createRazorpayOrder } from "./razorpay";
 import { revalidatePath } from "next/cache";
+import { resolveAccessibleProductImages, resolveAccessiblePrimaryImage } from "./catalog-import";
 
 export interface FormattedSpec {
   key: string;
@@ -145,30 +146,8 @@ export async function getPublicProductDetails(
       console.warn("Portfolio lookup notice:", err.message);
     }
 
-    // Format images array
-    const imageList: string[] = [];
-    if (Array.isArray(matchedDoc.images)) {
-      for (const img of matchedDoc.images) {
-        if (typeof img === "string" && img.trim()) {
-          imageList.push(img.trim());
-        } else if (img?.url && typeof img.url === "string") {
-          imageList.push(img.url.trim());
-        }
-      }
-    }
-    if (matchedDoc.image && typeof matchedDoc.image === "string") {
-      if (!imageList.includes(matchedDoc.image)) {
-        imageList.unshift(matchedDoc.image);
-      }
-    }
-    if (matchedDoc.primaryImage && typeof matchedDoc.primaryImage === "string") {
-      if (!imageList.includes(matchedDoc.primaryImage)) {
-        imageList.unshift(matchedDoc.primaryImage);
-      }
-    }
-    if (imageList.length === 0) {
-      imageList.push("https://images.unsplash.com/photo-1557821552-17105176677c?w=800&q=80");
-    }
+    // Format accessible images array (verifies local /uploads/ existence, falls back to Postgres dataUrl / category fallback)
+    const imageList = resolveAccessibleProductImages(matchedDoc);
 
     // Format price numbers
     const rawPrice = typeof matchedDoc.price === "number"
@@ -255,7 +234,7 @@ export async function getPublicProductDetails(
     const relatedProducts = relatedDocs.map((r: any, rIdx: number) => {
       const rPrice = typeof r.price === "number" ? r.price : (parseFloat(String(r.price).replace(/[^0-9.]/g, "")) || 0);
       const rOrigPrice = r.originalPrice ? (typeof r.originalPrice === "number" ? r.originalPrice : parseFloat(String(r.originalPrice).replace(/[^0-9.]/g, ""))) : undefined;
-      const rImg = r.images?.find((i: any) => i.isPrimary)?.url || r.images?.[0]?.url || r.image || "https://images.unsplash.com/photo-1557821552-17105176677c?w=500&q=80";
+      const rImg = resolveAccessiblePrimaryImage(r);
 
       return {
         id: r._id ? r._id.toString() : (r.id || `rel-${rIdx}`),

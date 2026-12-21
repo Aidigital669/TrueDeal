@@ -23,11 +23,15 @@ export async function GET(
       return new NextResponse("Not Found", { status: 404 });
     }
 
-    // Prevent directory traversal
+    // Prevent directory traversal and support both project root and standalone runtime cwd
     const safePath = pathSegments.map(p => p.replace(/[^a-zA-Z0-9._-]/g, "")).join(path.sep);
-    const fullPath = path.join(process.cwd(), "public", "uploads", safePath);
+    const candidatePaths = [
+      path.join(process.cwd(), "public", "uploads", safePath),
+      path.resolve(process.cwd(), "..", "..", "public", "uploads", safePath),
+    ];
+    const fullPath = candidatePaths.find((p) => fs.existsSync(p));
 
-    if (!fs.existsSync(fullPath)) {
+    if (!fullPath) {
       return new NextResponse("File Not Found", { status: 404 });
     }
 

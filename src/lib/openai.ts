@@ -117,7 +117,7 @@ async function callAI(systemPrompt: string, userPrompt: string): Promise<string 
         ],
         response_format: { type: "json_object" },
         temperature: 0.1,
-        max_tokens: 2500
+        max_tokens: 4096
       })
     });
 
@@ -173,7 +173,8 @@ Analyze the user's query and return ONLY a valid JSON object with:
 
 CRITICAL RULES:
 - NAMED PRODUCT / SKU SPECIFICITY: If the query names a specific tile/product/design/brand (e.g. "morish decor", "arena rose decor", "cobblestone decor", "ayurmor moringa"), extract ONLY the specific product name terms (e.g. ["morish decor", "morish", "decor"]). DO NOT add broad generic category words like "tiles", "wall", "glossy", "decorative", or "flooring" when a specific product name was requested — those broaden the search into unrelated products!
-- Only include broader category synonyms (like "tile", "tiles", "vitrified", "gvt") when the user asks a broad category or feature query (e.g. "wall tiles", "glossy bathroom tiles", "Tiles: vitrified, ceramic...").
+- Only include broader category synonyms (like "tile", "tiles", "vitrified", "gvt", or for "furniture": "chair", "desk", "workstation", "table") when the user asks a broad category or feature query (e.g. "wall tiles", "furniture", "Tiles: vitrified, ceramic...").
+- NEVER interpret furniture queries ("office chair", "office desk", "workstation", "conference table") as Commercial Real Estate!
 - If the current query asks for a different category than earlier messages, DO NOT carry over the previous category, seller, or location. The Current User Query ALWAYS dictates the intent.
 - Do not assume a location (e.g. Pune) unless the user's current query specifically mentions it.`;
 
@@ -218,12 +219,18 @@ export async function generateOpenAISearchResponse(
     };
   }
 
-  const isRealEstate = candidateListings.some(l =>
-    l.category?.toLowerCase().includes("commercial") ||
-    l.category?.toLowerCase().includes("real estate") ||
-    l.title?.toLowerCase().includes("office") ||
-    l.title?.toLowerCase().includes("commercial")
-  ) || (/(?:commercial|office|shop|showroom|warehouse|real estate|rera|pre-leased|baner|viman nagar|hinjewadi|kharadi|balewadi)/i.test(userQuery));
+  const isFurniture = candidateListings.some(l =>
+    /(furniture|chair|desk|workstation|table|sofa|cabinet)/i.test(`${l.category || ""} ${l.title || ""}`)
+  ) || /(?:chair|desk|workstation|furniture|table|sofa|cabinet)/i.test(userQuery);
+
+  const isRealEstate = !isFurniture && (
+    candidateListings.some(l =>
+      l.category?.toLowerCase().includes("commercial") ||
+      l.category?.toLowerCase().includes("real estate") ||
+      l.title?.toLowerCase().includes("bare-shell") ||
+      l.title?.toLowerCase().includes("sq.ft")
+    ) || (/(?:commercial|office\s+(?:space|suite|floor|unit)|shop|showroom|warehouse|real\s+estate|rera|pre-leased|baner|viman nagar|hinjewadi|kharadi|balewadi)/i.test(userQuery))
+  );
 
   const isTech = candidateListings.some(l =>
     l.category?.toLowerCase().includes("electronic") ||
@@ -277,7 +284,8 @@ export async function generateOpenAISearchResponse(
     companyProfile
   };
 
-  const simplifiedListings = candidateListings.slice(0, 80).map(l => ({
+  const includeDesc = candidateListings.length <= 25;
+  const simplifiedListings = candidateListings.slice(0, 100).map(l => ({
     id: l.id,
     title: l.title || l.name,
     category: l.category,
@@ -285,8 +293,8 @@ export async function generateOpenAISearchResponse(
     location: l.location,
     brand: l.brand,
     sellerName: l.sellerName,
-    shortDesc: (l.description || "").slice(0, 140),
-    specs: Array.isArray(l.specs) ? l.specs.slice(0, 5) : undefined
+    ...(includeDesc ? { shortDesc: (l.description || "").slice(0, 100) } : {}),
+    specs: Array.isArray(l.specs) ? l.specs.slice(0, 4) : undefined
   }));
 
   const historyPromptSnippet = conversationHistory && conversationHistory.length > 0
@@ -300,7 +308,8 @@ CRITICAL RULES (MANDATORY — STRICTLY ENFORCE):
 1. FULL DATABASE VERIFICATION & NAMED-PRODUCT PRECISION:
    - Carefully inspect every item in "Matched Database Listings" (${simplifiedListings.length} candidates).
    - If the user asks for a SPECIFIC named product/design/SKU (for example "morish decor", "arena rose decor", "meraki", "cobblestone decor"), return ONLY the listing(s) whose title matches that specific design/product (or clear spelling variant/typo of it). NEVER include other unrelated designs merely sharing a common suffix like "Decor", "Tile", "Stone", or "Board" (for example, searching "morish decor" MUST NOT include "Monstera Decor", "Juli Green Decor", "JARDANI DECOR", "ARENA ROSE DECOR", or "Cobblestone Decor").
-   - If the user asks a BROAD category/feature query (for example "Tiles: vitrified, ceramic, porcelain...", "decor tiles", "glossy wall tiles", "cement"), return ALL matching listings in ranked order of relevance.
+   - SELLER / COMPANY / BRAND QUERIES: If the user searches for a seller/company/brand name (e.g. "delox ceramica", "anv reealty", "furniture truedeal", or matching sellerName/brand), include ALL listings from that seller/brand even if individual product titles do not repeat the seller name! Do NOT reject a seller's tiles or furniture just because the company profile mentions multiple divisions.
+   - BROAD CATEGORY COMPLETENESS: If the user asks a BROAD category/feature query (for example "tiles", "furniture", "desk", "office chair", "glossy tiles", "Tiles: vitrified, ceramic, porcelain..."), include EVERY matching candidate listing ID in rankedListingIds (do NOT drop or sample valid matches!).
    - STRICTLY EXCLUDE false matches (for example, do not include a "cement-look tile" when searching for cement bags, or unrelated categories). If none genuinely match, return "rankedListingIds": [] and "summaryText": "No result found".
 
 2. ZERO FLUFF & DO NOT LIST CARDS AS BULLETS:
@@ -316,7 +325,7 @@ Return ONLY a valid JSON object matching:
   "summaryText": "Direct, concise markdown response following the rules above.",
   "appliedFilters": ["2-4 short filter badge strings"],
   "suggestedFollowUps": ["2-3 relevant quick action chips"],
-  "rankedListingIds": ["ONLY verified matching listing IDs ordered best-to-worst"]
+  "rankedListingIds": ["ALL verified matching listing IDs ordered best-to-worst"]
 }`;
 
   const userPrompt = `${historyPromptSnippet}Current User Query: "${userQuery}"

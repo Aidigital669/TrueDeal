@@ -8,7 +8,7 @@ import {
   findSemanticMatchesWithOpenAI,
 } from "@/lib/openai";
 import { recordSearchQuery } from "@/lib/telemetry";
-import { getCategoryFallbackImage } from "@/lib/image-extractor";
+import { resolveAccessiblePrimaryImage } from "@/lib/catalog-import";
 import { cleanSellerSlug } from "@/lib/slug-utils";
 
 export interface SearchListingItem {
@@ -348,6 +348,11 @@ export async function POST(req: Request) {
         dbConnected = true;
 
         const portfolioBySlug = new Map<string, any>();
+        const activeCountBySlug = new Map<string, number>();
+        for (const row of activeRows) {
+          const sKey = cleanSellerSlug(row.sellerSlug || row.portfolioSlug || "");
+          if (sKey) activeCountBySlug.set(sKey, (activeCountBySlug.get(sKey) || 0) + 1);
+        }
         for (const pf of allPortfolios) {
           if (pf.slug) {
             portfolioBySlug.set(pf.slug.toLowerCase(), pf);
@@ -355,12 +360,53 @@ export async function POST(req: Request) {
           }
         }
 
+        const normalizedQueryCompact = lowerQuery.replace(/[^a-z0-9]+/g, " ").trim();
+        const normalizedQueryAlnum = lowerQuery.replace(/[^a-z0-9]+/g, "");
+        const sellerMatchedSlugs = new Set<string>();
+        const sellerNameTokens = new Set<string>();
+        for (const pf of allPortfolios) {
+          const cName = (pf.companyName || "").toLowerCase().trim();
+          const cCompact = cName.replace(/[^a-z0-9]+/g, " ").trim();
+          const cAlnum = cName.replace(/[^a-z0-9]+/g, "");
+          const pCompact = (pf.slug || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+          const pAlnum = (pf.slug || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+          const matchesPf =
+            (cCompact.length >= 3 && normalizedQueryCompact.includes(cCompact)) ||
+            (cAlnum.length >= 3 && normalizedQueryAlnum.includes(cAlnum)) ||
+            (pCompact.length >= 4 && normalizedQueryCompact.includes(pCompact)) ||
+            (pAlnum.length >= 4 && normalizedQueryAlnum.includes(pAlnum)) ||
+            (/(anv\s*reealty|anv\s*realty)/i.test(lowerQuery) && pAlnum.includes("anv"));
+
+          if (matchesPf && pf.slug) {
+            sellerMatchedSlugs.add(pf.slug.toLowerCase());
+            sellerMatchedSlugs.add(cleanSellerSlug(pf.slug));
+            for (const tok of `${cCompact} ${pCompact}`.split(/\s+/)) {
+              if (tok.length >= 2) sellerNameTokens.add(tok);
+            }
+          }
+        }
+
         const userTokens = searchTokens.length > 0 ? searchTokens : fallbackTokens;
         const expandedUserTokens = Array.from(
           new Set(userTokens.flatMap(expandTokenVariants))
         ).filter((t) => t.length >= 2);
+        const queryTokensMinusSeller = userTokens.filter((t) => !sellerNameTokens.has(t));
+        const isPureSellerSearch = sellerMatchedSlugs.size > 0 && queryTokensMinusSeller.length === 0;
+
+        // Broaden single-concept category words (e.g. "furniture" -> chairs, desks, workstations, tables)
+        const categorySynonymTokens = new Set<string>(finalTokens);
+        if (/\bfurniture\b/i.test(lowerQuery)) {
+          ["furniture", "chair", "desk", "workstation", "table", "cabinet", "wardrobe", "sofa", "seating"].forEach((k) =>
+            categorySynonymTokens.add(k)
+          );
+        }
+        if (/\boffice\s+chairs?\b/i.test(lowerQuery) && userTokens.length === 2) {
+          categorySynonymTokens.add("chair");
+          categorySynonymTokens.add("headrest");
+        }
+
         const expandedCombinedTokens = Array.from(
-          new Set(finalTokens.flatMap(expandTokenVariants))
+          new Set(Array.from(categorySynonymTokens).flatMap(expandTokenVariants))
         ).filter((t) => t.length >= 2);
 
         const resolveLinkedPortfolio = (p: any) =>
@@ -370,6 +416,11 @@ export async function POST(req: Request) {
           null;
 
         candidateDocs = activeRows.filter((p) => {
+          const pRawSlug = (p.sellerSlug || "").toLowerCase();
+          const pCleanSlug = cleanSellerSlug(p.sellerSlug || p.portfolioSlug || "");
+          if (sellerMatchedSlugs.has(pRawSlug) || sellerMatchedSlugs.has(pCleanSlug)) {
+            return true;
+          }
           const linkedPf = resolveLinkedPortfolio(p);
           const specsStr = Array.isArray(p.specs)
             ? p.specs.map((s: any) => `${s?.key || ""} ${s?.value || ""}`).join(" ")
@@ -399,8 +450,12 @@ export async function POST(req: Request) {
           return expandedCombinedTokens.some((token) => haystack.includes(token));
         });
 
-        // Category Intent Detection & Hard Isolation
-        const isRealEstateQuery = /(commercial|office|retail|property|properties|real estate|showroom|eon|wtc|kharadi|baner|workstation|bare-shell|plug-and-play)/i.test(lowerQuery);
+        // Category Intent Detection & Hard Isolation (furniture queries never count as real estate)
+        const isFurnitureQuery = /(chair|desk|workstation|headrest|table|sofa|furniture|ergonomic|partition|seating|arcade\s+series|pentagon\s+series|rhombus\s+series|trefoil\s+series|helix\s+series)/i.test(lowerQuery);
+        const isRealEstateQuery =
+          !isFurnitureQuery &&
+          !isPureSellerSearch &&
+          /(commercial|office\s+(?:space|suite|floor|unit|building)|retail|property|properties|real\s+estate|showroom|eon|wtc|kharadi|baner|bare-shell|plug-and-play)/i.test(lowerQuery);
         const isFoodWellnessQuery = /(ayurmor|moringa|soup|malt|wellness|sprouted|beverage|ragi|nutrition|herbal|health mix|powder|superfood)/i.test(lowerQuery);
         const isSkincareQuery = /(pureplush|pureplus|soap|soaps|shampoo|facewash|facepack|waxing|kesh oil|hair wash|sheabutter|clay|organic skincare|haircare|botanical)/i.test(lowerQuery);
 
@@ -427,12 +482,19 @@ export async function POST(req: Request) {
         }
 
         const isTaxonomyPrompt =
+          isPureSellerSearch ||
           (query.includes(":") && query.includes(",")) ||
-          /\b(all|types of|varieties|categories|collection)\b/i.test(lowerQuery);
+          /\b(all|types of|varieties|categories|collection|furniture|tiles)\b/i.test(lowerQuery);
+
+        const isOfficeChairQuery = /^\s*office\s+chairs?\s*$/i.test(lowerQuery);
 
         const scoredDocs = candidateDocs.map(p => {
           let score = 0;
           const linkedPf = resolveLinkedPortfolio(p);
+          const pRawSlug = (p.sellerSlug || "").toLowerCase();
+          const pCleanSlug = cleanSellerSlug(p.sellerSlug || p.portfolioSlug || "");
+          const belongsToMatchedSeller = sellerMatchedSlugs.has(pRawSlug) || sellerMatchedSlugs.has(pCleanSlug);
+
           const pTitle = (p.title || p.name || "").toLowerCase();
           const pBrand = `${p.brand || ""} ${linkedPf?.companyName || ""}`.toLowerCase();
           const pCategory = (p.category || "").toLowerCase();
@@ -442,19 +504,29 @@ export async function POST(req: Request) {
             : "";
           const pText = `${pTitle} ${pCategory} ${pBrand} ${pLocation} ${p.shortDesc || ""} ${p.description || ""} ${(p.aiKeywords || []).join(" ")} ${specsStr}`.toLowerCase();
 
-          // Require at least one user-supplied token variant to match when user provided explicit keywords
-          if (expandedUserTokens.length > 0) {
-            const matchesUserToken = expandedUserTokens.some(token => pText.includes(token));
+          // Require at least one user-supplied token variant (or seller/category synonym match)
+          if (expandedUserTokens.length > 0 && !belongsToMatchedSeller) {
+            const matchesUserToken =
+              expandedUserTokens.some(token => pText.includes(token)) ||
+              (isTaxonomyPrompt && expandedCombinedTokens.some(token => pText.includes(token)));
             if (!matchesUserToken) {
               return { doc: p, score: 0, distinctUserMatches: 0, exactPhraseMatch: false, linkedPortfolioSlug: linkedPf?.slug, linkedCompanyName: linkedPf?.companyName, linkedCity: linkedPf?.city, linkedState: linkedPf?.state };
             }
           }
 
           let distinctUserMatches = 0;
-          for (const token of userTokens) {
-            const variants = expandTokenVariants(token);
-            if (variants.some(v => pText.includes(v))) {
-              distinctUserMatches += 1;
+          if (isPureSellerSearch && belongsToMatchedSeller) {
+            distinctUserMatches = userTokens.length;
+            score += 150;
+          } else if (isOfficeChairQuery && pText.includes("chair") && !pCategory.includes("commercial") && !pCategory.includes("real estate")) {
+            distinctUserMatches = userTokens.length;
+            score += pText.includes("office") ? 120 : 85;
+          } else {
+            for (const token of userTokens) {
+              const variants = expandTokenVariants(token);
+              if (variants.some(v => pText.includes(v)) || (belongsToMatchedSeller && sellerNameTokens.has(token))) {
+                distinctUserMatches += 1;
+              }
             }
           }
           const exactPhraseMatch = lowerQuery.length >= 3 && (pTitle === lowerQuery || pTitle.includes(lowerQuery));
@@ -592,19 +664,29 @@ export async function POST(req: Request) {
       if (!isFoodOrSkincare) {
         const allPortfoliosForProfile = await db.orm.public.Portfolio.all();
         const normalizedQuery = lowerQuery.replace(/[-_]/g, " ");
-        foundPortfolio =
-          allPortfoliosForProfile.find((pf) => {
-            const cName = (pf.companyName || "").toLowerCase().trim();
-            const pSlug = (pf.slug || "").toLowerCase().replace(/[-_]/g, " ").trim();
-            if (cName.length >= 4 && normalizedQuery.includes(cName)) return true;
-            if (pSlug.length >= 4 && normalizedQuery.includes(pSlug)) return true;
-            return false;
-          }) || null;
+        const normalizedCompact = normalizedQuery.replace(/[^a-z0-9]+/g, "");
 
-        if (!foundPortfolio && /(anv\s*reealty|anv\s*realty|anv real estate|\banv\b)/i.test(lowerQuery)) {
-          foundPortfolio =
-            allPortfoliosForProfile.find((pf) => pf.slug.toLowerCase().includes("anvreeality")) ||
-            null;
+        const matchingPortfolios = allPortfoliosForProfile.filter((pf) => {
+          const cName = (pf.companyName || "").toLowerCase().trim();
+          const cCompact = cName.replace(/[^a-z0-9]+/g, "");
+          const pSlug = (pf.slug || "").toLowerCase().replace(/[-_]/g, " ").trim();
+          const pCompact = pSlug.replace(/[^a-z0-9]+/g, "");
+          if (cName.length >= 4 && normalizedQuery.includes(cName)) return true;
+          if (cCompact.length >= 4 && normalizedCompact.includes(cCompact)) return true;
+          if (pSlug.length >= 4 && normalizedQuery.includes(pSlug)) return true;
+          if (pCompact.length >= 4 && normalizedCompact.includes(pCompact)) return true;
+          if (/(anv\s*reealty|anv\s*realty|anv real estate|\banv\b)/i.test(lowerQuery) && pCompact.includes("anvreeal")) return true;
+          return false;
+        });
+
+        if (matchingPortfolios.length > 0) {
+          // Prefer portfolios that own active listings in the database
+          matchingPortfolios.sort((a, b) => {
+            const countA = dbProducts.filter((p) => cleanSellerSlug(p.sellerSlug || p.portfolioSlug || "") === cleanSellerSlug(a.slug)).length;
+            const countB = dbProducts.filter((p) => cleanSellerSlug(p.sellerSlug || p.portfolioSlug || "") === cleanSellerSlug(b.slug)).length;
+            return countB - countA;
+          });
+          foundPortfolio = matchingPortfolios[0];
         }
       }
 
@@ -661,12 +743,7 @@ export async function POST(req: Request) {
     });
 
     const rawListings: SearchListingItem[] = uniqueDbProducts.map((p, pIdx) => {
-      const primaryImg = p.dataUrl ||
-        p.image ||
-        p.primaryImage ||
-        p.images?.find((img: any) => img.isPrimary)?.url ||
-        p.images?.[0]?.url ||
-        getCategoryFallbackImage(p.category || "", p.title || p.name || "");
+      const primaryImg = resolveAccessiblePrimaryImage(p);
       const sellerSlug = p._resolvedPortfolioSlug || p.portfolioSlug || p.sellerSlug || "seller";
       const rawBrand = (p.brand || "").trim();
       const companyName =
@@ -768,20 +845,20 @@ export async function POST(req: Request) {
     } else {
       const aiOutput = await generateOpenAISearchResponse(query, rawListings, parsedIntent, matchedCompanyProfile, conversationHistory);
 
-      // Apply full OpenAI verification & ranking across all inspected candidates (up to 80)
+      // Apply full OpenAI verification & ranking across all inspected candidates (up to 100)
       let finalListings = rawListings;
       if (aiOutput.usedLiveAI && Array.isArray(aiOutput.rankedListingIds)) {
-        const inspectedSlice = rawListings.slice(0, 80);
+        const inspectedSlice = rawListings.slice(0, 100);
         const byId = new Map(inspectedSlice.map(item => [item.id, item]));
         const verifiedHead = aiOutput.rankedListingIds
           .map(id => byId.get(String(id)))
           .filter((x): x is SearchListingItem => Boolean(x));
 
-        if (rawListings.length <= 80) {
+        if (rawListings.length <= 100) {
           finalListings = verifiedHead;
         } else {
-          // If OpenAI returned empty for top 80, return empty; otherwise append remaining uninspected tail
-          finalListings = verifiedHead.length === 0 ? [] : [...verifiedHead, ...rawListings.slice(80)];
+          // If OpenAI returned empty for top 100, return empty; otherwise append remaining uninspected tail
+          finalListings = verifiedHead.length === 0 ? [] : [...verifiedHead, ...rawListings.slice(100)];
         }
       }
 

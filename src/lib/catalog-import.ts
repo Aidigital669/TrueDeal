@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import sharp from "sharp";
 import { db } from "@/prisma/db";
 import { cleanSellerSlug, generateUrlSlug } from "@/lib/slug-utils";
 import { getCategoryFallbackImage } from "@/lib/image-extractor";
@@ -89,6 +90,110 @@ function normalizeImageUrlList(raw: unknown): string[] {
     }
   }
   return Array.from(new Set(out));
+}
+
+function resolveUploadDiskPath(uploadUrl: string): string | null {
+  if (!uploadUrl || !uploadUrl.startsWith("/uploads/")) return null;
+  const rel = uploadUrl.replace(/^\/+/, "");
+  const candidates = [
+    path.join(/*turbopackIgnore: true*/ process.cwd(), "public", rel),
+    path.resolve(/*turbopackIgnore: true*/ process.cwd(), "..", "..", "public", rel),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+/**
+ * Resolves accessible product images on the server, preferring verified local `/uploads/`
+ * files, then stored Postgres `dataUrl`, then valid remote URLs, then category fallback.
+ */
+export function resolveAccessibleProductImages(product: {
+  images?: unknown;
+  image?: unknown;
+  primaryImage?: unknown;
+  dataUrl?: unknown;
+  category?: string | null;
+  title?: string | null;
+  name?: string | null;
+}): string[] {
+  const orderedCandidates: string[] = [];
+  const pushUrl = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const clean = raw.trim();
+    if (clean && !orderedCandidates.includes(clean)) {
+      orderedCandidates.push(clean);
+    }
+  };
+
+  if (Array.isArray(product.images)) {
+    const primaryFirst = product.images.filter((i: any) => i && typeof i === "object" && i.isPrimary);
+    const rest = product.images.filter((i: any) => !(i && typeof i === "object" && i.isPrimary));
+    for (const img of [...primaryFirst, ...rest]) {
+      if (typeof img === "string") pushUrl(img);
+      else if (img && typeof img === "object") pushUrl((img as { url?: unknown }).url);
+    }
+  }
+  pushUrl(product.primaryImage);
+  pushUrl(product.image);
+  pushUrl(product.dataUrl);
+
+  const accessible: string[] = [];
+  for (const url of orderedCandidates) {
+    if (url.startsWith("/uploads/")) {
+      if (resolveUploadDiskPath(url) && !accessible.includes(url)) {
+        accessible.push(url);
+      }
+    } else if (url.startsWith("data:image/") || url.startsWith("http://") || url.startsWith("https://")) {
+      if (!accessible.includes(url)) {
+        accessible.push(url);
+      }
+    } else if (url.startsWith("/") && !accessible.includes(url)) {
+      accessible.push(url);
+    }
+  }
+
+  if (accessible.length === 0) {
+    accessible.push(
+      getCategoryFallbackImage(
+        String(product.category || ""),
+        String(product.title || product.name || "")
+      )
+    );
+  }
+
+  return accessible;
+}
+
+export function resolveAccessiblePrimaryImage(product: {
+  images?: unknown;
+  image?: unknown;
+  primaryImage?: unknown;
+  dataUrl?: unknown;
+  category?: string | null;
+  title?: string | null;
+  name?: string | null;
+}): string {
+  return resolveAccessibleProductImages(product)[0];
+}
+
+async function generateCompactWebpDataUrl(doc: BuiltProductDoc): Promise<string | null> {
+  if (doc.dataUrl && doc.dataUrl.startsWith("data:image/")) {
+    return doc.dataUrl;
+  }
+  const sourcePath = resolveUploadDiskPath(doc.primaryImage || doc.image);
+  if (!sourcePath) return null;
+
+  try {
+    const webpBuf = await sharp(sourcePath)
+      .resize({ width: 520, height: 520, fit: "inside", withoutEnlargement: true })
+      .webp({ quality: 75 })
+      .toBuffer();
+    if (webpBuf.length <= 80000) {
+      return `data:image/webp;base64,${webpBuf.toString("base64")}`;
+    }
+  } catch (err) {
+    console.warn("Compact WebP thumbnail generation skipped:", err);
+  }
+  return null;
 }
 
 function persistDataUrlToDisk(dataUrl: string, diskPrefix: string): string {
@@ -334,7 +439,9 @@ export async function persistProductsToPostgres(
     const chunk = docs.slice(i, i + CHUNK_SIZE);
     const results = await Promise.all(
       chunk.map(async (doc) => {
-        const { createdAt: _c, id: extId, ...docFields } = doc;
+        const compactDataUrl = await generateCompactWebpDataUrl(doc);
+        const docWithThumb = compactDataUrl ? { ...doc, dataUrl: compactDataUrl } : doc;
+        const { createdAt: _c, id: extId, ...docFields } = docWithThumb;
         const normalizedTitleKey = doc.title.trim().toLowerCase();
         const existingId = existingByTitle.get(normalizedTitleKey);
 

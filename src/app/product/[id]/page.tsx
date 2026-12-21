@@ -84,18 +84,33 @@ export default function ProductDetailPage({
     loadData();
   }, [id, sellerSlugParam]);
 
-  // Robust Real Estate Property Detection
+  const getProductImageFallback = (category?: string, title?: string) => {
+    const text = `${category || ""} ${title || ""}`.toLowerCase();
+    if (/(tile|stone|marble|granite|floor|wall|ceramic|porcelain|vitrified|gvt)/i.test(text)) {
+      return "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=1200&q=85";
+    }
+    if (/(chair|desk|workstation|headrest|table|sofa|furniture|decor|cabinet|wardrobe|home & living)/i.test(text)) {
+      return "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=1200&q=85";
+    }
+    if (/(real estate|property|commercial|bare-shell|sq\.ft|sqft|rera|apartment|villa)/i.test(text)) {
+      return "https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?w=1200&q=85";
+    }
+    return "https://images.unsplash.com/photo-1557821552-17105176677c?w=1200&q=85";
+  };
+
+  // Robust Real Estate Property Detection (never misclassify office chairs/desks as real estate)
+  const isFurnitureItem = Boolean(
+    product && /(furniture|chair|desk|workstation|table|sofa|cabinet|wardrobe|headrest|mesh)/i.test(`${product.category || ""} ${product.title || ""}`)
+  );
   const isProperty = Boolean(
-    product && (
+    product && !isFurnitureItem && (
       product.category?.toLowerCase().includes("property") ||
       product.category?.toLowerCase().includes("real estate") ||
       product.category?.toLowerCase().includes("commercial") ||
       product.category?.toLowerCase().includes("residential") ||
       product.category?.toLowerCase().includes("land") ||
       product.category?.toLowerCase().includes("plot") ||
-      product.category?.toLowerCase().includes("office") ||
       product.title?.toLowerCase().includes("floor") ||
-      product.title?.toLowerCase().includes("office") ||
       product.title?.toLowerCase().includes("commercial") ||
       product.title?.toLowerCase().includes("bare-shell") ||
       product.title?.toLowerCase().includes("sq.ft") ||
@@ -325,8 +340,16 @@ export default function ProductDetailPage({
             {/* Main Stage Image */}
             <div className="relative aspect-square sm:aspect-[4/3] rounded-3xl bg-white border border-gray-200/80 shadow-sm overflow-hidden group">
               <img
-                src={activeImage}
+                src={activeImage || getProductImageFallback(product.category, product.title)}
                 alt={product.title}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  if (!target.dataset.hasFallback) {
+                    target.dataset.hasFallback = "true";
+                    target.src = getProductImageFallback(product.category, product.title);
+                  }
+                }}
                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 cursor-zoom-in"
                 onClick={() => setLightboxOpen(true)}
               />
@@ -385,6 +408,14 @@ export default function ProductDetailPage({
                     <img
                       src={img}
                       alt={`${product.title} preview ${idx + 1}`}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (!target.dataset.hasFallback) {
+                          target.dataset.hasFallback = "true";
+                          target.src = getProductImageFallback(product.category, product.title);
+                        }
+                      }}
                       className="w-full h-full object-cover rounded-xl"
                     />
                   </button>
@@ -875,8 +906,16 @@ export default function ProductDetailPage({
                   <div>
                     <div className="relative aspect-square rounded-xl bg-gray-50 overflow-hidden mb-3">
                       <img
-                        src={rel.image}
+                        src={rel.image || getProductImageFallback(rel.category, rel.title)}
                         alt={rel.title}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          if (!target.dataset.hasFallback) {
+                            target.dataset.hasFallback = "true";
+                            target.src = getProductImageFallback(rel.category, rel.title);
+                          }
+                        }}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                       <span className="absolute top-2 left-2 bg-black/70 backdrop-blur-md text-white text-[9px] font-bold px-2 py-0.5 rounded-md">
@@ -955,8 +994,16 @@ export default function ProductDetailPage({
             <X className="w-6 h-6" />
           </button>
           <img
-            src={activeImage}
+            src={activeImage || getProductImageFallback(product.category, product.title)}
             alt={product.title}
+            referrerPolicy="no-referrer"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.dataset.hasFallback) {
+                target.dataset.hasFallback = "true";
+                target.src = getProductImageFallback(product.category, product.title);
+              }
+            }}
             className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl"
           />
         </div>
@@ -1089,8 +1136,16 @@ export default function ProductDetailPage({
                   {/* Product Mini-Summary */}
                   <div className="flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 border border-slate-200/80">
                     <img
-                      src={product.primaryImage}
+                      src={product.primaryImage || getProductImageFallback(product.category, product.title)}
                       alt={product.title}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (!target.dataset.hasFallback) {
+                          target.dataset.hasFallback = "true";
+                          target.src = getProductImageFallback(product.category, product.title);
+                        }
+                      }}
                       className="w-11 h-11 rounded-lg object-cover bg-white border border-gray-200 shrink-0"
                     />
                     <div className="min-w-0 flex-1">

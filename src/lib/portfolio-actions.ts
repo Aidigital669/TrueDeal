@@ -8,6 +8,7 @@ import { getCurrentUserSession, resolveAuthenticatedSellerScope } from "./auth-a
 import { cookies } from "next/headers";
 import { runPythonImageEnhancer } from "./python-image-enhancer";
 import { isHttpsRequest } from "./cookie-utils";
+import { resolveAccessiblePrimaryImage } from "./catalog-import";
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -435,12 +436,7 @@ export async function getPublicPortfolio(slug: string): Promise<{
       brand: p.brand || portfolio.companyName,
       category: p.category || "Database Listing",
       inventory: p.inventory,
-      image:
-        p.images?.find((img: any) => img.isPrimary)?.url ||
-        p.images?.[0]?.url ||
-        p.primaryImage ||
-        p.image ||
-        "https://images.unsplash.com/photo-1557821552-17105176677c?w=500&q=80",
+      image: resolveAccessiblePrimaryImage(p),
       badgeType: p.badgeType || "website",
       aiVisibility: p.aiVisibility || 90,
       sourceUrl: p.sourceUrl || p.buyUrl || p.productUrl || "",

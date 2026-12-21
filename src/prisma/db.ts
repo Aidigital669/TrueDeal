@@ -30,7 +30,7 @@ export function resetDb(): void {
   globalForDb.__truedealPrismaDb = undefined;
 }
 
-export async function withDbRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+export async function withDbRetry<T>(fn: () => PromiseLike<T>, maxRetries = 2): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
