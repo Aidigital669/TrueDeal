@@ -90,6 +90,10 @@ export function Header({
 
   return (
     <header className="w-full bg-white/90 backdrop-blur-md sticky top-0 z-40 border-b border-gray-100 font-sans shadow-xs">
+      <meta
+        name="business-profile-verification"
+        content="aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk"
+      />
       <div className="max-w-7xl mx-auto px-4 md:px-8 h-16 flex items-center justify-between gap-4">
 
         {/* Left Section: Logo */}

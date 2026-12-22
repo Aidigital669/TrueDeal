@@ -32,6 +32,9 @@ export const metadata: Metadata = {
   openGraph: {
     images: [{ url: "/Logoo.png" }],
   },
+  other: {
+    "business-profile-verification": "aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

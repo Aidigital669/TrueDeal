@@ -31,6 +31,9 @@ export async function generateMetadata(props: {
         title: `${q} | TrueDeal`,
         description,
       },
+      other: {
+        "business-profile-verification": "aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk",
+      },
     };
   }
 
@@ -39,6 +42,9 @@ export async function generateMetadata(props: {
     description: "Chat with TrueDeal AI to discover products, services, properties, and direct verified sellers.",
     alternates: {
       canonical: "https://truedeal.in",
+    },
+    other: {
+      "business-profile-verification": "aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk",
     },
   };
 }
