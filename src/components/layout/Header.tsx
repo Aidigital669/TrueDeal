@@ -89,11 +89,10 @@ export function Header({
   const firstName = currentUser?.name?.trim().split(" ")[0] || "Customer";
 
   return (
-    <header className="w-full bg-white/90 backdrop-blur-md sticky top-0 z-40 border-b border-gray-100 font-sans shadow-xs">
-      <meta
-        name="business-profile-verification"
-        content="aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk"
-      />
+    <header
+      data-business-profile-verification="aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk"
+      className="w-full bg-white/90 backdrop-blur-md sticky top-0 z-40 border-b border-gray-100 font-sans shadow-xs"
+    >
       <div className="max-w-7xl mx-auto px-4 md:px-8 h-16 flex items-center justify-between gap-4">
 
         {/* Left Section: Logo */}

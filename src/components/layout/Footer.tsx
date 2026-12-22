@@ -3,11 +3,10 @@ import Image from "next/image";
 
 export function Footer() {
   return (
-    <footer className="w-full bg-white border-t border-gray-100 mt-auto font-sans">
-      <meta
-        name="business-profile-verification"
-        content="aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk"
-      />
+    <footer
+      data-business-profile-verification="aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk"
+      className="w-full bg-white border-t border-gray-100 mt-auto font-sans"
+    >
       <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 lg:py-10">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
           
