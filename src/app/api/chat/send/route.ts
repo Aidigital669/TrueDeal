@@ -7,6 +7,7 @@ import {
 } from "@/lib/chat-db";
 import { recordSearchQuery } from "@/lib/telemetry";
 import { getCurrentUserSession } from "@/lib/auth-actions";
+import { executeSearchListings } from "@/lib/search-service";
 
 export async function POST(req: Request) {
   try {
@@ -49,33 +50,25 @@ export async function POST(req: Request) {
     const clientUserAgent = req.headers.get("user-agent") || "";
 
     try {
-      const searchUrl = new URL("/api/search-listings", req.url).toString();
-      const searchRes = await fetch(searchUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ 
-          query: message, 
-          visitorId: userId,
-          sessionId,
-          ip: clientIp,
-          userAgent: clientUserAgent,
-          conversationHistory,
-          skipTelemetry: true
-        })
+      const searchData = await executeSearchListings({
+        query: message,
+        visitorId: userId,
+        sessionId,
+        ip: clientIp,
+        userAgent: clientUserAgent,
+        conversationHistory,
+        skipTelemetry: true,
       });
 
-      if (searchRes.ok) {
-        const searchData = await searchRes.json();
-        if (searchData.success) {
-          assistantText = searchData.text || assistantText;
-          appliedFilters = searchData.appliedFilters || appliedFilters;
-          suggestedFollowUps = searchData.suggestedFollowUps || [];
-          listings = searchData.listings || [];
-          companyProfile = searchData.companyProfile || null;
-        }
+      if (searchData?.success) {
+        assistantText = searchData.text || assistantText;
+        appliedFilters = searchData.appliedFilters || appliedFilters;
+        suggestedFollowUps = searchData.suggestedFollowUps || [];
+        listings = searchData.listings || [];
+        companyProfile = searchData.companyProfile || null;
       }
     } catch (searchErr: any) {
-      console.warn("Search engine fetch notice:", searchErr.message);
+      console.warn("Search engine execution notice:", searchErr?.message);
       assistantText = `I processed your request for "${message}". However, our search index was momentarily busy. Please try asking again.`;
     }
 

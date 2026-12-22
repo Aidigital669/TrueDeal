@@ -1,4 +1,4 @@
-import { db } from "@/prisma/db";
+import { db, withDbRetry } from "@/prisma/db";
 import { and } from "@prisma/orm-postgres/orm-client";
 import { cookies } from "next/headers";
 import { getCurrentUserSession } from "./auth-actions";
@@ -84,10 +84,12 @@ export async function listUserChatSessions(
       )
       : db.orm.public.ChatSession.where({ userId });
 
-  const sessions = await baseQuery
-    .orderBy((s) => s.updatedAt.desc())
-    .limit(100)
-    .all();
+  const sessions = await withDbRetry(() =>
+    baseQuery
+      .orderBy((s) => s.updatedAt.desc())
+      .limit(100)
+      .all()
+  );
 
   sessions.sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
 
@@ -106,7 +108,9 @@ export async function getOrCreateChatSession(
   initialPrompt?: string
 ): Promise<ChatSessionDoc> {
   if (sessionId) {
-    const existing = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
+    const existing = await withDbRetry(() =>
+      db.orm.public.ChatSession.where({ sessionId, userId }).first()
+    );
     if (existing) {
       return { ...existing, _id: existing.id };
     }
@@ -117,16 +121,18 @@ export async function getOrCreateChatSession(
   const title = generateChatTitle(initialPrompt || "New Conversation");
   const now = new Date();
 
-  const created = await db.orm.public.ChatSession.create({
-    sessionId: newSessionId,
-    userId,
-    title,
-    createdAt: now,
-    updatedAt: now,
-    isPinned: false,
-    messageCount: 0,
-    lastMessageSnippet: "",
-  });
+  const created = await withDbRetry(() =>
+    db.orm.public.ChatSession.create({
+      sessionId: newSessionId,
+      userId,
+      title,
+      createdAt: now,
+      updatedAt: now,
+      isPinned: false,
+      messageCount: 0,
+      lastMessageSnippet: "",
+    })
+  );
 
   return { ...created, _id: created.id };
 }
@@ -138,12 +144,16 @@ export async function getSessionMessages(
   sessionId: string,
   userId: string
 ): Promise<ChatMessageDoc[]> {
-  const session = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
+  const session = await withDbRetry(() =>
+    db.orm.public.ChatSession.where({ sessionId, userId }).first()
+  );
   if (!session) return [];
 
-  const messages = await db.orm.public.ChatMessage.where({ sessionId })
-    .orderBy((m) => m.createdAt.asc())
-    .all();
+  const messages = await withDbRetry(() =>
+    db.orm.public.ChatMessage.where({ sessionId })
+      .orderBy((m) => m.createdAt.asc())
+      .all()
+  );
 
   return messages.map((m) => ({
     ...m,
@@ -165,22 +175,28 @@ export async function saveChatMessage(
 ): Promise<ChatMessageDoc> {
   const now = new Date();
 
-  const created = await db.orm.public.ChatMessage.create({
-    sessionId,
-    role,
-    content,
-    metadata: metadata ?? null,
-    createdAt: now,
-  });
+  const created = await withDbRetry(() =>
+    db.orm.public.ChatMessage.create({
+      sessionId,
+      role,
+      content,
+      metadata: metadata ?? null,
+      createdAt: now,
+    })
+  );
 
   const snippet = content.length > 80 ? content.slice(0, 80) + "..." : content;
-  const session = await db.orm.public.ChatSession.where({ sessionId, userId }).first();
+  const session = await withDbRetry(() =>
+    db.orm.public.ChatSession.where({ sessionId, userId }).first()
+  );
   if (session) {
-    await db.orm.public.ChatSession.where({ sessionId, userId }).update({
-      updatedAt: now,
-      lastMessageSnippet: snippet,
-      messageCount: (session.messageCount || 0) + 1,
-    });
+    await withDbRetry(() =>
+      db.orm.public.ChatSession.where({ sessionId, userId }).update({
+        updatedAt: now,
+        lastMessageSnippet: snippet,
+        messageCount: (session.messageCount || 0) + 1,
+      })
+    );
   }
 
   return {

@@ -44,7 +44,7 @@ export function makeAbsoluteUrl(relativeUrl: string, baseUrl: string): string {
       if (innerUrl) {
         clean = decodeURIComponent(innerUrl);
       }
-    } catch {}
+    } catch { }
   }
 
   // Handle protocol-relative URL: //cdn.shopify.com/...
@@ -88,7 +88,7 @@ export function upgradeImageUrl(url: string, baseUrl?: string): string {
       if (inner) {
         fullUrl = baseUrl ? makeAbsoluteUrl(decodeURIComponent(inner), baseUrl) : decodeURIComponent(inner);
       }
-    } catch {}
+    } catch { }
   }
 
   // 2. Shopify CDN upgrade:
@@ -195,14 +195,14 @@ export function isValidProductImage(url: string): boolean {
 
   // Reject template placeholders like " + record.Url + " or ${...} or undefined/null/no-image/logo
   if (
-    clean.includes("record.url") || 
-    clean.includes('"+') || 
-    clean.includes("'+") || 
-    clean.includes("${") || 
-    clean.includes("<%") || 
-    clean.includes("undefined") || 
-    clean.includes("null") || 
-    clean.includes("no-image") || 
+    clean.includes("record.url") ||
+    clean.includes('"+') ||
+    clean.includes("'+") ||
+    clean.includes("${") ||
+    clean.includes("<%") ||
+    clean.includes("undefined") ||
+    clean.includes("null") ||
+    clean.includes("no-image") ||
     clean.includes("noimage") ||
     clean.includes("ref.png") ||
     clean.includes("no-image-312x220") ||
@@ -230,36 +230,36 @@ export function isValidProductImage(url: string): boolean {
 
   // Check valid image file extension or known image CDN / bucket
   const hasImageExt = /\.(?:jpe?g|png|webp|avif|gif|heic)(?:\?.*)?$/i.test(clean);
-  const isImageCdn = clean.includes("cdn.") || 
-                     clean.includes("images.") || 
-                     clean.includes("cloudinary") || 
-                     clean.includes("unsplash") || 
-                     clean.includes("img.") || 
-                     clean.includes("static.wixstatic.com") ||
-                     clean.includes("squarespace-cdn.com") ||
-                     clean.includes("website-files.com") ||
-                     clean.includes("shopify.com") ||
-                     clean.includes("/uploads/") || 
-                     clean.includes("/products/") || 
-                     clean.includes("/product/") || 
-                     clean.includes("/media/") || 
-                     clean.includes("/images/") || 
-                     clean.includes("/photos/") || 
-                     clean.includes("/assets/") || 
-                     clean.includes("/catalog/") || 
-                     clean.includes("/storage/") ||
-                     clean.includes("b2bbricksblob") ||
-                     clean.includes("blob.core.windows.net") ||
-                     clean.includes("azureedge.net") ||
-                     clean.includes("s3.amazonaws.com") ||
-                     clean.includes("r2.dev") ||
-                     clean.includes("supabase.co") ||
-                     clean.includes("digitaloceanspaces.com") ||
-                     clean.includes("googleusercontent.com") ||
-                     clean.includes("magicbricks") ||
-                     clean.includes("housing.com") ||
-                     clean.includes("99acres") ||
-                     clean.includes("wp-content");
+  const isImageCdn = clean.includes("cdn.") ||
+    clean.includes("images.") ||
+    clean.includes("cloudinary") ||
+    clean.includes("unsplash") ||
+    clean.includes("img.") ||
+    clean.includes("static.wixstatic.com") ||
+    clean.includes("squarespace-cdn.com") ||
+    clean.includes("website-files.com") ||
+    clean.includes("shopify.com") ||
+    clean.includes("/uploads/") ||
+    clean.includes("/products/") ||
+    clean.includes("/product/") ||
+    clean.includes("/media/") ||
+    clean.includes("/images/") ||
+    clean.includes("/photos/") ||
+    clean.includes("/assets/") ||
+    clean.includes("/catalog/") ||
+    clean.includes("/storage/") ||
+    clean.includes("b2bbricksblob") ||
+    clean.includes("blob.core.windows.net") ||
+    clean.includes("azureedge.net") ||
+    clean.includes("s3.amazonaws.com") ||
+    clean.includes("r2.dev") ||
+    clean.includes("supabase.co") ||
+    clean.includes("digitaloceanspaces.com") ||
+    clean.includes("googleusercontent.com") ||
+    clean.includes("magicbricks") ||
+    clean.includes("housing.com") ||
+    clean.includes("99acres") ||
+    clean.includes("wp-content");
 
   return hasImageExt || isImageCdn;
 }
@@ -383,7 +383,7 @@ function extractDomImages($: cheerio.CheerioAPI, baseUrl: string, scope?: cheeri
   target.find("[style*='background-image'], [style*='background:'], [data-bg], [data-background]").each((_, el) => {
     const style = $(el).attr("style") || "";
     const dataBg = $(el).attr("data-bg") || $(el).attr("data-background") || "";
-    
+
     let rawBg = "";
     if (dataBg) {
       rawBg = dataBg;
@@ -469,7 +469,7 @@ function extractJsonLdImages($: cheerio.CheerioAPI, baseUrl: string): string[] {
           }
         }
       }
-    } catch {}
+    } catch { }
   });
 
   return images;
@@ -488,8 +488,8 @@ export function isImageRelevantToProduct(imageUrl: string, title?: string): bool
 
   // Distinct flavor & product tokens
   const productTokens = [
-    "moringa", "chocolate", "choco", "mushroom", "vanilla", 
-    "strawberry", "mango", "turmeric", "haldi", "ashwagandha", 
+    "moringa", "chocolate", "choco", "mushroom", "vanilla",
+    "strawberry", "mango", "turmeric", "haldi", "ashwagandha",
     "amla", "triphala", "spirulina", "tulsi", "ragi", "millet"
   ];
 
@@ -518,7 +518,7 @@ function extractNextDataImages($: cheerio.CheerioAPI, baseUrl: string, targetTit
       const jsonImgMatches = Array.from(
         raw.matchAll(/(?:["']?(?:image|image1|image2|image3|image4|img|images|photos|gallery|thumbnail|featured_image|hero_image|src|url|full_src)["']?\s*:\s*["']([^"']+\.(?:jpe?g|png|webp|avif|heic)[^"']*)["'])/gi)
       );
-      
+
       for (const match of jsonImgMatches) {
         if (match[1]) {
           const abs = makeAbsoluteUrl(match[1], baseUrl);
@@ -530,7 +530,7 @@ function extractNextDataImages($: cheerio.CheerioAPI, baseUrl: string, targetTit
           }
         }
       }
-    } catch {}
+    } catch { }
   });
 
   return images;
