@@ -33,7 +33,7 @@ export const metadata: Metadata = {
     images: [{ url: "/Logoo.png" }],
   },
   other: {
-    "business-profile-verification": "aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk",
+    "business-profile-verification": "MX9zdHwfEi2lu8lVSSFkjRxg9np7FMZExyT8KBTOB_g",
   },
 };
 

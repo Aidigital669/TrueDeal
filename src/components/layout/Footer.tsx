@@ -4,7 +4,7 @@ import Image from "next/image";
 export function Footer() {
   return (
     <footer
-      data-business-profile-verification="aQBSflTMxTG_fdJI-2nj3rnr0zV1zG7FA5M_TT3gIsk"
+      data-business-profile-verification="MX9zdHwfEi2lu8lVSSFkjRxg9np7FMZExyT8KBTOB_g"
       className="w-full bg-white border-t border-gray-100 mt-auto font-sans"
     >
       <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 lg:py-10">
